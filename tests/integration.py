@@ -1,0 +1,340 @@
+"""Run a real editor, two stdio clients and a game in an isolated project."""
+import json
+import os
+from pathlib import Path
+import select
+import shutil
+import subprocess
+import tempfile
+import tomllib
+import sys
+import time
+
+ROOT = Path(__file__).resolve().parents[1]
+ADDON = Path("addons/godot_mcp")
+EXE = ADDON / "bin/godot-mcp"
+PROJ = """config_version=5
+[application]
+config/name="MCP test"
+run/main_scene="res://main.tscn"
+[rendering]
+renderer/rendering_method="gl_compatibility"
+"""
+PLUGINS = """
+[editor_plugins]
+enabled=PackedStringArray("res://addons/godot_mcp/plugin.cfg")
+"""
+# Drive the same controls a developer uses. This code never ships.
+DRIVER = """
+func _test_controls() -> void:
+	assert(status.text == "Stopped" and _selected().is_empty())
+	assert(toggle.disabled)
+	profiles["Codex"].check.button_pressed = true
+	profiles["Cursor"].check.button_pressed = true
+	profiles["VS Code"].check.button_pressed = true
+	assert(not toggle.disabled)
+	# Test a missing broker in the disposable copy, then recover.
+	assert(DirAccess.rename_absolute(EXE, EXE + ".test") == OK)
+	toggle.pressed.emit()
+	assert(status.text == "Error" and status.get_theme_color("font_color") == _color(ERROR))
+	assert(_color(ERROR).r > _color(ERROR).g)
+	assert(DirAccess.rename_absolute(EXE + ".test", EXE) == OK)
+	toggle.pressed.emit()
+	while running:
+		await get_tree().process_frame
+		if not ready_for_clients:
+			continue
+		assert(status.text == "Running" and status.get_theme_color("font_color") == _color(SUCCESS))
+		assert(_color(SUCCESS).g > _color(SUCCESS).r)
+		if FileAccess.file_exists("res://quit.test"):
+			toggle.pressed.emit()
+			assert(status.text == "Stopped" and sessions.is_empty())
+			get_tree().quit()
+			return
+		for title in profiles:
+			var path = "res://" + title + ".test"
+			if not FileAccess.file_exists(path):
+				continue
+			var command = FileAccess.get_file_as_string(path)
+			var item = profiles[title]
+			if command == "on" or command == "off":
+				item.check.button_pressed = command == "on"
+			elif command.begins_with("expect "):
+				var expected = command.trim_prefix("expect ")
+				if item.badge.text != expected:
+					continue
+				if expected == "Connected":
+					assert(item.badge.get_theme_color("font_color") == _color(SUCCESS))
+				if expected == "Error":
+					assert(item.badge.get_theme_color("font_color") == _color(ERROR))
+			else:
+				for session in sessions.values():
+					if session.label == title:
+						if command == "disconnect":
+							session.disconnect.pressed.emit()
+						else:
+							assert(not session.mode.disabled)
+							session.mode.item_selected.emit(int(command))
+			DirAccess.remove_absolute(path)
+"""
+class Client:
+    def __init__(self, label):
+        self.label = label
+        entry = read_entry(label)
+        self.p = subprocess.Popen([entry["command"], *entry["args"]], stdin=subprocess.PIPE,
+                                  stdout=subprocess.PIPE, text=True, env={**os.environ,**entry["env"]})
+        self.id = 0
+        self.request("initialize", protocolVersion="2025-11-25", capabilities={},
+                     clientInfo={"name":label,"version":"1.0"})
+        self.tools = self.request("tools/list")["tools"]
+
+    def access(self, value):
+        control(self.label,value)
+
+    def request(self, method, **params):
+        self.id += 1
+        data = dict(jsonrpc="2.0", id=self.id, method=method, params=params)
+        self.p.stdin.write(json.dumps(data)+"\n")
+        self.p.stdin.flush()
+        assert select.select([self.p.stdout], [], [], 12)[0], method
+        line = self.p.stdout.readline()
+        assert line, ("Unexpected EOF",method,params)
+        msg = json.loads(line)
+        assert msg["id"] == self.id and "result" in msg, msg
+        return msg["result"]
+
+    def __call__(self, name, /, fail=False, **args):
+        result = self.request("tools/call", name=name, arguments=args)
+        assert result.get("isError", False) == fail, (name, args, result)
+        if fail:
+            return result["content"][0]["text"]
+        return result["structuredContent"]
+
+def wait(fn):
+    for _ in range(200):
+        if fn():
+            return
+        time.sleep(.05)
+    raise TimeoutError(fn)
+
+def control(label, value):
+    path = Path(label+".test")
+    tmp = path.with_suffix(".new")
+    tmp.write_text(str(value))
+    tmp.replace(path)
+    wait(lambda: not path.exists())
+    time.sleep(.05)
+
+def rejected(label):
+    proc = subprocess.run([EXE,"--client",label],input="",text=True,capture_output=True,timeout=4)
+    assert proc.returncode and "select" in proc.stderr, proc
+
+def read_entry(label):
+    if label=="Codex":
+        return tomllib.loads(Path(".codex/config.toml").read_text())["mcp_servers"]["godot"]
+    return json.loads(Path(".cursor/mcp.json").read_text())["mcpServers"]["godot"]
+
+def exercise():
+    wait(lambda:Path("home/Codex.ok").exists() and Path("home/Cursor.ok").exists())
+    assert not Path(".mcp.json").exists()
+    control("VS Code","expect Error")
+    control("Claude Code","expect Off")
+    rejected("Claude Code")
+    rejected("Codex") # A claimed name without the activation cannot get access.
+    a,b=Client("Codex"),Client("Cursor")
+    control("Codex","expect Connected")
+    control("Cursor","expect Connected")
+    assert len(a.tools)>=23
+    assert a("get_editor_state")["scene"]=="res://main.tscn"
+    b.access(1)
+    assert a("inspect_node",path="DoesNotExist",fail=True)
+    control("Codex","expect Error")
+    control("Cursor","expect Connected")
+    a("get_editor_state")
+    control("Codex","expect Connected")
+    assert b("get_project_info")["name"] == "MCP test"
+    assert "permission" in b("project_settings",action="set",key="test/x",value=2,fail=True)
+    state = a("get_editor_state")
+    print("Editor",state,flush=True)
+    assert a("get_class_info",**{"class":"Node2D"})["methods"]
+    assert a("get_scene_tree")["nodes"][0]["type"] == "Node2D"
+    assert a("search_project",query="main.tscn")["matches"]
+    b.access("off")
+    b.p.wait(timeout=3)
+    rejected("Cursor")
+    control("Cursor","expect Off")
+    control("Codex","expect Connected")
+    assert not Path(".cursor/mcp.json").exists()
+    Path("home/Cursor.ok").unlink()
+    control("Cursor","on")
+    wait(lambda: Path("home/Cursor.ok").exists())
+    b=Client("Cursor")
+    control("Cursor","expect Connected")
+    b.access("disconnect")
+    b.p.wait(timeout=3)
+    assert a("get_editor_state")["scene"] == "res://main.tscn"
+    rev = state["revision"]
+    add = dict(op="add",type="Node2D",name="Player",properties={"position":{"type":"Vector2","args":[10,20]}})
+    print("Rollback",a("apply_scene_changes",revision=rev,operations=[add,dict(op="set",path="Missing")],fail=True),flush=True)
+    assert len(a("get_scene_tree")["nodes"])==1
+    a("apply_scene_changes",revision=rev,operations=[add,dict(op="add",type="Label",name="Name",parent="Player",properties={"text":"Hello"})])
+    assert "Stale" in a("apply_scene_changes",revision=rev,operations=[add],fail=True)
+    assert a("inspect_node",path="Player/Name",properties=["text"])["properties"]["text"]=="Hello"
+    a("manage_scene",action="undo")
+    assert len(a("get_scene_tree")["nodes"])==1
+    a("manage_scene",action="redo")
+    assert len(a("get_scene_tree")["nodes"])==3
+    a("manage_scene",action="save")
+    assert "Player" in Path("main.tscn").read_text()
+    key="test/mcp"
+    a("project_settings",action="set",key=key,value="ok")
+    assert a("project_settings",action="get",key=key)["value"]=="ok"
+    a("project_settings",action="clear",key=key)
+    a("input_map",action="set",name="jump",events=[dict(key="Space")])
+    assert "input/jump" in a("input_map",action="list")["settings"]
+    a("manage_resource",action="create",type="BoxMesh",path="res://box.tres",properties={"size":{"type":"Vector3","args":[1,2,3]}})
+    assert a("manage_resource",action="inspect",path="res://box.tres")["type"]=="BoxMesh"
+    path="res://player.gd"
+    text="extends Node2D\nvar moves := 0\nfunc _process(_delta):\n\tif Input.is_action_pressed('jump'):\n\t\tmoves += 1\n"
+    saved=a("script",action="create",path=path,text=text)
+    changed=a("script",action="replace",path=path,old=":= 0",text=":= 2",revision=saved["revision"])
+    a("script",action="restore",path=path,revision=changed["revision"])
+    assert a("script",action="read",path=path)["text"]==text
+    assert a("validate_script",path=path)["success"]
+    rev=a("get_editor_state")["revision"]
+    a("apply_scene_changes",revision=rev,operations=[dict(op="attach",resource=path,path="Player")])
+    a("manage_scene",action="save")
+    print("Saved scene",Path("main.tscn").read_text(),flush=True)
+    a("run_game",headless=True)
+    assert len(a("inspect_runtime")["nodes"])==3
+    assert a("inspect_runtime",mode="performance")["nodes"]>0
+    a("pause_game",paused=True)
+    a("pause_game",paused=False)
+    steps=[dict(kind="assert",path="Player",property="moves",equals=0),dict(kind="press",action="jump"),dict(kind="wait",frames=8),
+           dict(kind="sample",path="Player",property="moves"),dict(kind="release",action="jump")]
+    result=a("run_test_sequence",steps=steps)
+    assert result["results"][-1]["value"]>0,result
+    assert "rendered" in a("capture_game",fail=True)
+    print("Playtest",result,a("get_diagnostics"),flush=True)
+    a("stop_game")
+    a("manage_scene",action="create",name="Level",type="Node3D",path="res://level.tscn")
+    assert Path("level.tscn").exists()
+    a("manage_resource",action="update",path="res://box.tres",properties={"size":{"type":"Vector3","args":[4,4,4]}})
+    assert "4" in a("manage_resource",action="inspect",path="res://box.tres")["properties"]["size"]
+    a("manage_resource",action="create",type="AudioBusLayout",path="res://buses.tres",properties={"bus/1/name":"Music"})
+    a("manage_resource",action="create",type="Animation",path="res://fade.tres",tracks=[
+        dict(path="Label:modulate:a",keys=[dict(time=0,value=0),dict(time=1,value=1)])])
+    a("manage_scene",action="open",path="res://main.tscn")
+    rev=a("get_editor_state")["revision"]
+    ops=[dict(op="add",type="AnimationPlayer",name="Animator"),
+         dict(op="animation",path="Animator",name="fade",resource="res://fade.tres"),
+         dict(op="add",type="Button",name="Click"),
+         dict(op="connect",path="Click",signal="pressed",target="Click",method="hide"),
+         dict(op="group",path="Click",name="buttons"),
+         dict(op="instantiate",resource="res://level.tscn",name="World"),
+         dict(op="add",type="MeshInstance3D",parent="World",name="Mesh",properties={"mesh":{"resource":"res://box.tres"}}),
+         dict(op="reparent",path="Click",parent="Player"),
+         dict(op="rename",path="Player/Click",name="Test")]
+    result=a("apply_scene_changes",revision=rev,operations=ops)
+    assert "buttons" in a("inspect_node",path="Player/Test")["groups"]
+    assert a("inspect_node",path="Player/Test")["connections"]
+    a("manage_scene",action="undo")
+    assert len(a("get_scene_tree")["nodes"])==3
+    a("manage_scene",action="redo")
+    rev=a("get_editor_state")["revision"]
+    a("apply_scene_changes",revision=rev,operations=[dict(op="remove",path="Player")])
+    a("manage_scene",action="undo")
+    assert a("inspect_node",path="Player/Test")["connections"]
+    a("manage_scene",action="save")
+    assert "pressed" in Path("main.tscn").read_text()
+    rev=a("get_editor_state")["revision"]
+    batch=[dict(op="add",type="Node2D",name="Tile"+str(i)) for i in range(100)]
+    started=time.perf_counter()
+    assert a("apply_scene_changes",revision=rev,operations=batch)["applied"] == 100
+    print("100 node batch including IPC and frame scheduling: %.2f ms" % ((time.perf_counter()-started)*1000))
+    assert len(a("get_scene_tree",limit=200)["nodes"])>=100
+    a("manage_scene",action="undo")
+    a("project_settings",action="set",key="test/conflict",value=234)
+    a("project_settings",action="set",key="test/conflict",value=100,expected=999,fail=True)
+    assert a("project_settings",action="get",key="test/conflict")["value"]==234
+    diagnostics=a("get_diagnostics",source="editor",errors_only=True,limit=8)
+    unexpected=[e for e in diagnostics["entries"] if e.get("file","") not in ("drivers/unix/net_socket_unix.cpp","core/io/tcp_server.cpp")]
+    assert not unexpected,unexpected
+    control("Cursor","expect Disconnected")
+    assert Path("home/Codex.ok").read_text()=="ok"
+    Path("quit.test").touch()
+    a.p.wait(timeout=5)
+
+def run():
+    shutil.copytree(ROOT / ADDON, ADDON)
+    script = ADDON/"plugin.gd"
+    script.write_text(script.read_text().replace("\tbridge = Engine.get_singleton(\"GodotMCPService\")",'\tbridge = Engine.get_singleton(\"GodotMCPService\")\n\t_test_controls.call_deferred()')+DRIVER)
+    Path("project.godot").write_text(PROJ)
+    Path("main.tscn").write_text('[gd_scene format=3]\n[node name="Main" type="Node2D"]\n')
+    os.environ["HOME"]=str(Path.cwd()/"home")
+    os.environ["XDG_CACHE_HOME"]=str(Path.cwd()/"home/.cache")
+    Path("home/.gdignore").parent.mkdir()
+    Path("home/.gdignore").touch()
+    # Use stand-in launchers in a private PATH. Both clients consume the
+    # generated config and perform a real MCP call without editor approval.
+    home=Path("home").resolve()
+    (home/"bin").mkdir()
+    godot=shutil.which("godot")
+    os.symlink(godot, home/"bin/godot")
+    (home/"bin/x-terminal-emulator").write_text('#!/bin/sh\nshift\nexec "$@"\n')
+    stub = """#!"""+sys.executable+"""
+import json, os, subprocess, sys, tomllib
+from pathlib import Path
+root=Path.cwd()
+label="Codex" if sys.argv[0].endswith("codex") else "Cursor"
+assert sys.argv[-1]==str(root)
+if label=="Codex":
+    entry=tomllib.loads((root/".codex/config.toml").read_text())["mcp_servers"]["godot"]
+else:
+    entry=json.loads((root/".cursor/mcp.json").read_text())["mcpServers"]["godot"]
+proc=subprocess.Popen([entry["command"], *entry["args"]],stdin=subprocess.PIPE,stdout=subprocess.PIPE,text=True,env={**os.environ,**entry["env"]})
+def rpc(method,params):
+    print(json.dumps({"jsonrpc":"2.0","method":method,"id":1,"params":params}),file=proc.stdin,flush=True)
+    return json.loads(proc.stdout.readline())["result"]
+rpc("initialize",{"clientInfo":{"name":label}})
+assert rpc("tools/call",{"name":"get_editor_state"})["structuredContent"]["scene"]=="res://main.tscn"
+proc.stdin.close()
+proc.wait(timeout=5)
+with (root/"home"/(label+".ok")).open("a") as out:
+    out.write("ok")
+"""
+    for name in ("codex","cursor"):
+        (home/"bin"/name).write_text(stub)
+    for name in ("codex","cursor","x-terminal-emulator"):
+        (home/"bin"/name).chmod(0o755)
+    os.environ["PATH"]=str(home/"bin")
+    Path(".codex").mkdir()
+    Path(".codex/config.toml").write_text("# keep this comment")
+    with open("import.log","w") as log:
+        subprocess.run(["godot","--headless","--import"],stdout=log,stderr=log,check=True,timeout=25)
+    assert "bridge.gdextension" in Path(".godot/extension_list.cfg").read_text()
+    Path("project.godot").write_text(PROJ+PLUGINS)
+    with open("editor.log","w") as log:
+        p=subprocess.Popen(["godot","--headless","--editor","main.tscn"],stdout=log,stderr=log)
+        try:
+            wait(lambda:p.poll()!=None or list(Path("home/.cache").glob("godot-mcp-*/listen")))
+            assert p.poll() is None
+            time.sleep(1)
+            exercise()
+            assert p.wait(timeout=10)==0
+            assert Path(".codex/config.toml").read_text()=="# keep this comment"
+            assert not Path(".cursor/mcp.json").exists()
+        finally:
+            if p.poll() is None:
+                p.terminate()
+                p.wait(timeout=5)
+            text=Path("editor.log").read_text()
+            if p.returncode or "SCRIPT ERROR" in text or "ERROR: Assertion" in text:
+                print(text[-4000:])
+            assert "SCRIPT ERROR" not in text
+if __name__=="__main__":
+    with tempfile.TemporaryDirectory() as d:
+        os.chdir(d)
+        run()
+    print("Integration passed")
+
