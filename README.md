@@ -1,11 +1,29 @@
 # Godot MCP
 
-## Dependencies
+## Install dependencies
 
-- Use **Godot 4.8** (standard precision) on **Linux x86-64**. If Godot reports a missing `GLIBCXX_3.4.31`, update `libstdc++` through your package manager.
-- Install at least one client and make its command available on Godot’s `PATH` or in `~/.local/bin`. Choose Codex (`codex`), Claude Code (`claude`), Cursor (`cursor`), or VS Code (`code`). Codex and Claude Code also need a terminal such as GNOME Terminal or Konsole.
+On **Debian 13 or Ubuntu 24.04 (x86-64)**, install the C++ runtime and ZIP extractor.
 
-The Linux ZIP includes the server and native bridge. To build them yourself, install Go 1.24+, a C++20 compiler, and Make, then run `make -j2` from the repository root. Copy `addons/godot_mcp/` into your project’s `addons/` folder and skip to step 3 below.
+```sh
+sudo apt update
+sudo apt install libstdc++6 unzip
+```
+
+If you need Godot, [download Godot 4.8 for Linux x86-64](https://github.com/godotengine/godot-builds/releases/download/4.8-stable/Godot_v4.8-stable_linux.x86_64.zip), extract the ZIP, and run `Godot_v4.8-stable_linux.x86_64`.
+
+<details>
+<summary>Build from source (optional)</summary>
+
+From the repository root, install Make, the C++ compiler, and Go. Go downloads the required toolchain (1.24+) if needed.
+
+```sh
+sudo apt install build-essential golang-go
+GOTOOLCHAIN=auto make -B -j2
+```
+
+Close the project, copy `addons/godot_mcp/` into your project’s `addons/` folder, then skip to step 3 below.
+
+</details>
 
 ## Install in Godot
 
