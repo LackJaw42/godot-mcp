@@ -2,12 +2,12 @@
 extends EditorPlugin
 
 # Godot's plugin lifecycle, logger callbacks and UI live here. All editor
-# commands, process I/O and scene operations are implemented in the extension.
+# commands, MCP HTTP transport and scene operations live in the extension.
 const DIR := "res://addons/godot_mcp/"
-var EXE := DIR + "bin/godot-mcp" + (".exe" if OS.get_name() == "Windows" else "")
+
 
 class OutputLog extends Logger:
-	var entries: Array = []
+	var entries: Array[Dictionary] = []
 	var lock := Mutex.new()
 
 	func record(entry: Dictionary) -> void:
@@ -18,22 +18,48 @@ class OutputLog extends Logger:
 		lock.unlock()
 
 	func _log_message(message: String, error: bool) -> void:
-		record({"type": "error" if error else "output", "message": message.left(4096)})
+		record({
+			"type": "error" if error else "output",
+			"message": message.left(4096),
+		})
 
-	func _log_error(function: String, file: String, line: int, code: String, rationale: String, _notify: bool, error_type: int, traces: Array[ScriptBacktrace]) -> void:
-		var frames := []
+	func _log_error(
+		function: String,
+		file: String,
+		line: int,
+		code: String,
+		rationale: String,
+		_notify: bool,
+		error_type: int,
+		traces: Array[ScriptBacktrace],
+	) -> void:
+		var frames: Array[Dictionary] = []
 		for trace in traces:
 			for i in mini(32, trace.get_frame_count()):
-				frames.append({"file":trace.get_frame_file(i), "line":trace.get_frame_line(i), "function":trace.get_frame_function(i)})
-		record({"type": ["error","warning","script","shader"][error_type], "file":file, "line":line, "function":function, "message":code, "detail":rationale, "stack":frames})
+				frames.append({
+					"file": trace.get_frame_file(i),
+					"line": trace.get_frame_line(i),
+					"function": trace.get_frame_function(i),
+				})
+		var kinds := ["error", "warning", "script", "shader"]
+		record({
+			"type": kinds[error_type],
+			"file": file,
+			"line": line,
+			"function": function,
+			"message": code,
+			"detail": rationale,
+			"stack": frames,
+		})
 
 	func query(args: Dictionary) -> Dictionary:
 		lock.lock()
 		var copy := entries.duplicate()
 		lock.unlock()
 		if args.get("errors_only", false):
-			copy = copy.filter(func(item): return item.type != "output")
-		return {"entries":copy.slice(-clampi(args.get("limit", 100), 1, 512))}
+			copy = copy.filter(func(item: Dictionary) -> bool: return item.type != "output")
+		return {"entries": copy.slice(-clampi(args.get("limit", 100), 1, 512))}
+
 
 class ExcludeMCP extends EditorExportPlugin:
 	func _get_name() -> String:
@@ -42,6 +68,7 @@ class ExcludeMCP extends EditorExportPlugin:
 	func _export_file(path: String, _type: String, _features: PackedStringArray) -> void:
 		if path.begins_with("res://addons/godot_mcp/"):
 			skip()
+
 
 const ACCESS := ["pending", "read", "edit"]
 const SUCCESS := "success_color"
@@ -64,8 +91,10 @@ var profiles := {}
 var sessions := {}
 var running := false
 var ready_for_clients := false
+var server_url := ""
 var deadline := 0
 var scale_factor := 1.0
+
 
 func _button(parent: Control, title: String, callback: Callable) -> Button:
 	var button := Button.new()
@@ -73,6 +102,7 @@ func _button(parent: Control, title: String, callback: Callable) -> Button:
 	button.pressed.connect(callback)
 	parent.add_child(button)
 	return button
+
 
 func _label(parent: Control, text: String, expand := false) -> Label:
 	var label := Label.new()
@@ -83,11 +113,13 @@ func _label(parent: Control, text: String, expand := false) -> Label:
 	parent.add_child(label)
 	return label
 
+
 func _row(parent: Control) -> HBoxContainer:
 	var row := HBoxContainer.new()
 	row.add_theme_constant_override("separation", roundi(10 * scale_factor))
 	parent.add_child(row)
 	return row
+
 
 func _color(tone: String) -> Color:
 	var theme := EditorInterface.get_editor_theme()
@@ -96,6 +128,7 @@ func _color(tone: String) -> Color:
 		color.a = 0.7
 		return color
 	return theme.get_color(tone, "Editor")
+
 
 func _badge(label: Label, text: String, tone: String, detail := "") -> void:
 	var color := _color(tone)
@@ -112,18 +145,21 @@ func _badge(label: Label, text: String, tone: String, detail := "") -> void:
 	label.tooltip_text = detail
 	label.mouse_filter = Control.MOUSE_FILTER_PASS
 
+
 func _message(text: String, tone: String) -> void:
 	notice.add_theme_color_override("font_color", _color(tone))
 	notice.text = text
 	notice.tooltip_text = text
 	notice.visible = not text.is_empty()
 
+
 func _column(split: HSplitContainer, heading: String) -> VBoxContainer:
 	var column := VBoxContainer.new()
 	column.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	split.add_child(column)
 	var title := _label(column, heading)
-	title.add_theme_font_override("font", EditorInterface.get_editor_theme().get_font("bold", "EditorFonts"))
+	var bold_font := EditorInterface.get_editor_theme().get_font("bold", "EditorFonts")
+	title.add_theme_font_override("font", bold_font)
 	column.add_child(HSeparator.new())
 	var scroll := ScrollContainer.new()
 	scroll.size_flags_vertical = Control.SIZE_EXPAND_FILL
@@ -132,6 +168,7 @@ func _column(split: HSplitContainer, heading: String) -> VBoxContainer:
 	rows.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	scroll.add_child(rows)
 	return rows
+
 
 func _enter_tree() -> void:
 	add_export_plugin(exclude)
@@ -147,7 +184,7 @@ func _enter_tree() -> void:
 	status = _label(header, "")
 	_badge(status, "Stopped", IDLE)
 	summary = _label(header, "", true)
-	stop_game = _button(header, "Stop game", func(): _send({"control":"stop_game"}))
+	stop_game = _button(header, "Stop game", func() -> void: _send({"control": "stop_game"}))
 	stop_game.hide()
 	toggle = _button(header, "Start server", _toggle)
 	notice = _label(panel, "")
@@ -164,14 +201,20 @@ func _enter_tree() -> void:
 	empty.add_theme_color_override("font_color", _color(IDLE))
 	var settings := EditorInterface.get_editor_settings()
 	var selected: Array = settings.get_project_metadata("godot_mcp", "selected_clients", [])
-	var presets = JSON.parse_string(FileAccess.get_file_as_string(DIR + "profiles.json"))
-	if not presets is Array:
+	var presets: Variant = JSON.parse_string(FileAccess.get_file_as_string(DIR + "profiles.json"))
+	if not (presets is Array):
 		_stop("Could not load profiles.json.")
 		toggle.disabled = true
 		return
 	var allowed := RegEx.create_from_string("^[a-zA-Z0-9 ._-]{1,48}$")
 	for profile in presets:
-		if not profile is Dictionary or not profile.get("name") is String or not allowed.search(profile.name) or profiles.has(profile.name):
+		var invalid: bool = (
+			not (profile is Dictionary)
+			or not (profile.get("name") is String)
+			or not allowed.search(profile.name)
+			or profiles.has(profile.name)
+		)
+		if invalid:
 			_stop("Invalid or duplicate client profile in profiles.json.")
 			toggle.disabled = true
 			return
@@ -181,12 +224,17 @@ func _enter_tree() -> void:
 		check.text = title
 		check.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 		check.button_pressed = selected.has(title)
-		check.tooltip_text = "Allow this client to connect with edit and run access. Uncheck to disconnect it."
+		check.tooltip_text = (
+			"Allow this client to connect with edit and run access. Uncheck to disconnect it."
+		)
 		check.toggled.connect(_selection_changed)
 		row.add_child(check)
 		var badge := _label(row, "")
-		profiles[title] = {"check":check, "badge":badge, "error":"", "state":""}
-	var trust := _label(panel, "Selected clients get edit and run access when they connect. Open them manually.")
+		profiles[title] = {"check": check, "badge": badge, "error": "", "state": ""}
+	var trust := _label(
+		panel,
+		"Selected clients get edit and run access when they connect. Open them manually.",
+	)
 	trust.add_theme_color_override("font_color", _color(IDLE))
 	trust.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	_refresh()
@@ -197,26 +245,38 @@ func _enter_tree() -> void:
 	bridge = Engine.get_singleton("GodotMCPService")
 	_refresh()
 
+
 func _selected() -> Array:
-	return profiles.keys().filter(func(title): return profiles[title].check.button_pressed)
+	return profiles.keys().filter(
+		func(title: String) -> bool: return profiles[title].check.button_pressed
+	)
+
 
 func _selection_changed(_enabled: bool) -> void:
 	var chosen := _selected()
-	EditorInterface.get_editor_settings().set_project_metadata("godot_mcp", "selected_clients", chosen)
+	EditorInterface.get_editor_settings().set_project_metadata(
+		"godot_mcp", "selected_clients", chosen
+	)
 	for title in profiles:
 		if not chosen.has(title):
 			profiles[title].error = ""
 			profiles[title].state = ""
 	if running:
-		_send({"control":"select", "clients":chosen})
+		_send({"control": "select", "clients": chosen})
 	_refresh()
+
 
 func _refresh() -> void:
 	var connected := 0
 	var pending := 0
 	var counts := {}
 	for title in profiles:
-		counts[title] = {"connected":0, "pending":0, "starting":0, "error":profiles[title].error}
+		counts[title] = {
+			"connected": 0,
+			"pending": 0,
+			"starting": 0,
+			"error": profiles[title].error,
+		}
 	for session in sessions.values():
 		var group: Dictionary = counts[session.label]
 		if not session.initialized:
@@ -252,7 +312,12 @@ func _refresh() -> void:
 		elif item.state == "disconnected":
 			_badge(item.badge, "Disconnected", IDLE)
 		elif item.state == "waiting":
-			_badge(item.badge, "Waiting", WAIT, "Open the client in this project or reload its MCP configuration.")
+			_badge(
+				item.badge,
+				"Waiting",
+				WAIT,
+				"Open the client in this project or reload its MCP configuration.",
+			)
 		elif running:
 			_badge(item.badge, "Configuring", WAIT)
 		else:
@@ -275,7 +340,10 @@ func _refresh() -> void:
 	if running:
 		_message("\n".join(problems), ERROR)
 		if total > 0 and problems.size() == total:
-			empty.text = "Resolve the configuration errors, then uncheck and reselect a client to retry."
+			empty.text = (
+				"Resolve the configuration errors, then uncheck and reselect a client to retry."
+			)
+
 
 func _registration_state(event: Dictionary) -> void:
 	if not profiles.has(event.label) or not profiles[event.label].check.button_pressed:
@@ -285,20 +353,14 @@ func _registration_state(event: Dictionary) -> void:
 	item.state = event.state
 	_refresh()
 
+
 func _toggle() -> void:
 	if running:
 		_stop()
 		return
 	if _selected().is_empty() or bridge == null:
 		return
-	if not FileAccess.file_exists(EXE):
-		_stop("Missing server. Copy %s from the matching GitHub release into this project." % EXE)
-		return
-	# ZIP installers sometimes discard the Unix executable bit.
-	var path := ProjectSettings.globalize_path(EXE)
-	if OS.get_name() == "Linux" and FileAccess.file_exists(path):
-		FileAccess.set_unix_permissions(path, 493)
-	var result = bridge.call("dispatch", "start")
+	var result: Variant = bridge.call("dispatch", "start")
 	if result.has("error"):
 		_stop(result.error)
 		return
@@ -311,6 +373,7 @@ func _toggle() -> void:
 	_refresh()
 	set_process(true)
 
+
 func _stop(problem := "") -> void:
 	set_process(false)
 	if running:
@@ -318,6 +381,7 @@ func _stop(problem := "") -> void:
 		bridge.call("dispatch", "stop")
 	running = false
 	ready_for_clients = false
+	server_url = ""
 	for session in sessions.values():
 		session.row.queue_free()
 	sessions.clear()
@@ -330,19 +394,22 @@ func _stop(problem := "") -> void:
 	toggle.text = "Start server"
 	_refresh()
 
+
 func _send(message: Dictionary) -> void:
 	if not running:
 		return
-	var response = bridge.call("dispatch", "send", message)
+	var response: Variant = bridge.call("dispatch", "send", message)
 	if response.has("error"):
 		_stop(response.error)
 
+
 func _access(index: int, id: String) -> void:
-	_send({"id":id, "access":ACCESS[index]})
+	_send({"id": id, "access": ACCESS[index]})
+
 
 func _connected(event: Dictionary) -> void:
 	if not profiles.has(event.label) or not profiles[event.label].check.button_pressed:
-		_send({"id":event.id, "access":"disconnect"})
+		_send({"id": event.id, "access": "disconnect"})
 		return
 	var card := VBoxContainer.new()
 	clients.add_child(card)
@@ -357,15 +424,28 @@ func _connected(event: Dictionary) -> void:
 	mode.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	mode.item_selected.connect(_access.bind(event.id))
 	actions.add_child(mode)
-	var disconnect := _button(actions, "Disconnect", _send.bind({"id":event.id, "access":"disconnect"}))
+	var disconnect_btn := _button(
+		actions, "Disconnect", _send.bind({"id": event.id, "access": "disconnect"})
+	)
 	var detail := _label(card, "")
 	detail.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	detail.add_theme_color_override("font_color", _color(ERROR))
 	detail.hide()
 	card.add_child(HSeparator.new())
-	sessions[event.id] = {"row":card, "label":event.label, "identity":name_label, "badge":badge, "detail":detail,
-		"mode":mode, "disconnect":disconnect, "initialized":false, "access":"pending", "error":""}
+	sessions[event.id] = {
+		"row": card,
+		"label": event.label,
+		"identity": name_label,
+		"badge": badge,
+		"detail": detail,
+		"mode": mode,
+		"disconnect": disconnect_btn,
+		"initialized": false,
+		"access": "pending",
+		"error": "",
+	}
 	_refresh()
+
 
 func _session_event(event: Dictionary) -> void:
 	if not sessions.has(event.id):
@@ -379,7 +459,9 @@ func _session_event(event: Dictionary) -> void:
 			session.mode.select(ACCESS.find(event.access))
 			profiles[session.label].state = "connected"
 			profiles[session.label].error = ""
-			var identity := ("%s %s" % [event.name, event.version]).strip_edges().replace("\n", " ")
+			var identity := (
+				("%s %s" % [event.name, event.version]).strip_edges().replace("\n", " ")
+			)
 			if not identity.is_empty():
 				session.identity.text += "   ·   " + identity
 				session.identity.tooltip_text = session.identity.text
@@ -397,8 +479,9 @@ func _session_event(event: Dictionary) -> void:
 				profiles[session.label].state = "disconnected"
 	_refresh()
 
+
 func _process(_delta: float) -> void:
-	var events = bridge.call("dispatch", "poll")
+	var events: Variant = bridge.call("dispatch", "poll")
 	if events is Dictionary:
 		_stop(events.error)
 		return
@@ -409,10 +492,11 @@ func _process(_delta: float) -> void:
 			"game":
 				stop_game.visible = event.playing
 			"ready":
-				_send({"control":"select", "clients":_selected()})
+				server_url = event.get("url", "")
+				_send({"control": "select", "clients": _selected()})
 			"selection":
 				ready_for_clients = true
-				_badge(status, "Running", SUCCESS)
+				_badge(status, "Running", SUCCESS, server_url)
 				_refresh()
 			"connect":
 				_connected(event)
@@ -426,9 +510,10 @@ func _process(_delta: float) -> void:
 				_stop("Server exited unexpectedly. Check Output for details.")
 			_:
 				if event.get("tool") == "get_diagnostics":
-					_send({"id":event.id, "result":logger.query(event.args)})
+					_send({"id": event.id, "result": logger.query(event.args)})
 	if running and not ready_for_clients and Time.get_ticks_msec() > deadline:
 		_stop("Server startup timed out. Check Output for details.")
+
 
 func _exit_tree() -> void:
 	remove_export_plugin(exclude)
@@ -438,4 +523,3 @@ func _exit_tree() -> void:
 	if panel:
 		remove_control_from_bottom_panel(panel)
 		panel.queue_free()
-

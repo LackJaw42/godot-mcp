@@ -2,15 +2,12 @@
 
 Connect your AI client to the open Godot editor. Inspect a scene, edit nodes with undo, run a game and capture its output. The bottom panel shows which clients have access.
 
-**Requires Godot 4.8** (standard precision) on Windows or Linux x86-64 and a compatible MCP client. The desktop ZIP includes the local server. You do not need Go or Node.js to run the plugin.
+**Requires Godot 4.8** (standard precision) on Windows or Linux x86-64 and a compatible Streamable HTTP MCP client. Everything runs inside the native GDExtension — no standalone executable, Go, Python or Node.js required.
 
 ## Install
 
-1. Download the **[Windows ZIP](https://github.com/LackJaw42/godot-mcp/releases/download/v0.6.0/godot-mcp-0.6.0-windows-x86_64.zip)** or **[Linux ZIP](https://github.com/LackJaw42/godot-mcp/releases/download/v0.6.0/godot-mcp-0.6.0-linux-x86_64.zip)**.
-2. Close the project. Extract the ZIP next to `project.godot`. Check for `addons/godot_mcp/plugin.cfg`.
-3. Reopen the project, wait for import, then enable **Godot MCP** in **Project → Project Settings → Addons → Plugins**.
-
-Already installed the **Store** package? Follow the [companion server instructions](addons/godot_mcp/README.md#store-installation).
+1. Install **Godot MCP** from the Godot Asset Store, or download **[`godot-mcp-0.7.0.zip`](https://github.com/LackJaw42/godot-mcp/releases/download/v0.7.0/godot-mcp-0.7.0.zip)** and extract it next to `project.godot` with the editor closed. Check for `addons/godot_mcp/plugin.cfg`.
+2. Reopen the project, wait for import, then enable **Godot MCP** in **Project → Project Settings → Addons → Plugins**.
 
 ## Connect
 

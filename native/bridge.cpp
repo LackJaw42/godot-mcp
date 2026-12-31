@@ -1,3 +1,4 @@
+#include "mcp_server.h"
 #include "value.h"
 #ifdef _WIN32
 #include "transport_windows.h"
@@ -14,22 +15,31 @@ static constexpr auto classname = "GodotMCPBridge";
 
 // One bridge per process. Never block an editor frame waiting on a client.
 class Bridge {
+    mcp::McpServer server;
     Transport transport;
     string rx, tx;
     size_t sent = 0;
     bool runtime = false;
     V test_id;
+
+    static string stringify(const V &v) {
+        return db()("class_call_static", "JSON", "stringify", v, "", false, true).str();
+    }
+    static V parse_variant(const string &s) {
+        return db()("class_call_static", "JSON", "parse_string", s);
+    }
+
     void start() {
         if (!singleton("Engine")("is_editor_hint").yes())
             throw Error("Start the server from the editor");
-        if (transport.active())
+        if (server.active())
             throw Error("Already running");
-        string exe = settings()("globalize_path", "res://addons/godot_mcp/bin/godot-mcp").str();
         string root = settings()("globalize_path", "res://").str();
         string engine = singleton("OS")("get_executable_path").str();
-        transport.start(exe, root, engine);
+        server.start(root, engine);
     }
     void shutdown() {
+        server.stop();
         transport.shutdown();
         rx.clear();
         tx.clear();
@@ -46,7 +56,13 @@ class Bridge {
         sent = 0;
     }
     void send(V msg) {
-        string line = db()("class_call_static", "JSON", "stringify", msg, "", false, true).str();
+        if (!runtime) {
+            if (!server.active())
+                return;
+            server.handle_control(mcp::parse_json(stringify(msg)));
+            return;
+        }
+        string line = stringify(msg);
         if (line.size() > 30 * 1024 * 1024)
             line = "{\"id\":\"" + msg.s("id") +
                    "\",\"error\":\"Result too large. Reduce capture size or query limit.\"}";
@@ -56,7 +72,32 @@ class Bridge {
     }
     void answer(V id, V result) { send(dict({{"id", id}, {"result", result}})); }
     void fail(V id, string error) { send(dict({{"id", id}, {"error", error}})); }
-    V poll() {
+
+    V poll_editor() {
+        V events = array();
+        if (!server.active())
+            return events;
+        for (auto &req : server.take_editor_calls(16)) {
+            try {
+                V args = parse_variant(mcp::dump_json(req->args));
+                V result = editor_request(req->tool, args);
+                string encoded = stringify(result);
+                if (encoded.size() > 30 * 1024 * 1024)
+                    mcp::McpServer::finish_editor_call(
+                        req, mcp::Json(),
+                        "Result too large. Reduce capture size or query limit.");
+                else
+                    mcp::McpServer::finish_editor_call(req, mcp::parse_json(encoded));
+            } catch (const std::exception &e) {
+                mcp::McpServer::finish_editor_call(req, mcp::Json(), e.what());
+            }
+        }
+        for (const auto &ev : server.drain_events())
+            events.add(parse_variant(mcp::dump_json(ev)));
+        return events;
+    }
+
+    V poll_runtime() {
         V events = array();
         if (!transport.active())
             return events;
@@ -67,7 +108,6 @@ class Bridge {
             if (n < 0)
                 break;
             if (n <= 0) {
-                // Deliver any final status (e.g. startup failure) before EOF.
                 if (rx.find('\n') != string::npos)
                     break;
                 shutdown();
@@ -78,7 +118,7 @@ class Bridge {
         }
         if (rx.size() > 32 * 1024 * 1024)
             throw Error("Message too large");
-        if (runtime && !test_id.nil()) {
+        if (!test_id.nil()) {
             try {
                 V r = tick_test();
                 if (!r.nil()) {
@@ -95,17 +135,17 @@ class Bridge {
             auto end = rx.find('\n');
             if (end == string::npos)
                 break;
-            V msg = db()("class_call_static", "JSON", "parse_string", rx.substr(0, end));
+            V msg = parse_variant(rx.substr(0, end));
             rx.erase(0, end + 1);
             auto tool = msg.s("tool");
             V id = msg["id"];
-            if (tool.empty() || tool == "get_diagnostics") {
+            if (tool.empty()) {
                 events.add(msg);
                 continue;
             }
             try {
-                V result = runtime ? runtime_request(tool, msg["args"]) : editor_request(tool, msg["args"]);
-                if (result.nil() && runtime)
+                V result = runtime_request(tool, msg["args"]);
+                if (result.nil())
                     test_id = id;
                 else
                     answer(id, result);
@@ -135,7 +175,7 @@ class Bridge {
         else if (op == "send")
             send(arg);
         else if (op == "poll")
-            return poll();
+            return runtime ? poll_runtime() : poll_editor();
         else
             throw Error("Unknown bridge command");
         return dict();

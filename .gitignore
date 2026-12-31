@@ -1,3 +1,7 @@
 .godot/
 *.new
+/dist/
 /packages/
+/addons/godot_mcp/bin/
+/native_test
+/native_test.exe

@@ -16,30 +16,37 @@ jobs:
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@v7
-      - uses: actions/setup-go@v6
-        with:
-          go-version: stable
-      - name: Check dependencies, formatting and platform-specific code
+      - name: Build portable Linux GDExtension (Ubuntu 22.04 / glibc 2.35) and run unit tests
         run: |
-          go mod download
-          go mod verify
-          go mod tidy -diff
-          test -z "$(gofmt -l server)"
-          go vet ./...
-          GOOS=windows go vet ./...
-          go test -count=1 -race -cover ./...
-      - name: Build Linux and Windows from source
+          docker run --rm -v "$PWD:/work" -w /work ubuntu:22.04 bash -euo pipefail -c '
+            apt-get update -qq
+            DEBIAN_FRONTEND=noninteractive apt-get install -y -qq g++ make binutils >/dev/null
+            make -B -j2
+            make unit-test
+            rm -f native_test
+            ! readelf -d addons/godot_mcp/bin/bridge.so | grep -q "libstdc++"
+            ! readelf -V addons/godot_mcp/bin/bridge.so | grep -Eq "GLIBC_2\.3[6-9]"
+          '
+      - name: Cross-compile Windows GDExtension and C++ unit tests
         run: |
-          make -B -j2
           toolchain=llvm-mingw-20261215-ucrt-ubuntu-22.04-x86_64
           curl -fsSL --retry 3 "https://github.com/mstorsjo/llvm-mingw/releases/download/20261215/$toolchain.tar.xz" -o "$RUNNER_TEMP/llvm.tar.xz"
           echo "7f4e94c4c3a22644d55d161c15c3c0cb4aae2373a83af87e460bb8c0af7058be  $RUNNER_TEMP/llvm.tar.xz" | sha256sum -c -
           tar -xf "$RUNNER_TEMP/llvm.tar.xz" -C "$RUNNER_TEMP"
-          make -B -j2 TARGET=windows CXX="$RUNNER_TEMP/$toolchain/bin/x86_64-w64-mingw32-clang++"
+          CXX="$RUNNER_TEMP/$toolchain/bin/x86_64-w64-mingw32-clang++"
+          make -B -j2 TARGET=windows CXX="$CXX"
+          "$CXX" -std=c++20 -O2 -Wall -Wextra -Wpedantic -static -s tests/native_test.cpp -o native_test.exe -lws2_32 -lbcrypt
       - uses: actions/upload-artifact@v7
         with:
           name: binaries
-          path: addons/godot_mcp/bin/
+          path: |
+            addons/godot_mcp/bin/bridge.so
+            addons/godot_mcp/bin/bridge.dll
+          if-no-files-found: error
+      - uses: actions/upload-artifact@v7
+        with:
+          name: windows-unit-test
+          path: native_test.exe
           if-no-files-found: error
 
   test:
@@ -61,9 +68,6 @@ jobs:
       MCP_DIST: packages
     steps:
       - uses: actions/checkout@v7
-      - uses: actions/setup-go@v6
-        with:
-          go-version: stable
       - uses: actions/setup-python@v6
         with:
           python-version: '3.12'
@@ -74,6 +78,14 @@ jobs:
         with:
           name: binaries
           path: addons/godot_mcp/bin
+      - uses: actions/download-artifact@v8
+        if: runner.os == 'Windows'
+        with:
+          name: windows-unit-test
+      - name: Run Windows C++ unit tests
+        if: runner.os == 'Windows'
+        shell: bash
+        run: ./native_test.exe
       - name: Install verified Godot 4.8
         shell: bash
         env:
@@ -84,11 +96,9 @@ jobs:
           echo "$SHA512  godot.zip" | sha512sum -c -
           python -m zipfile -e godot.zip editor
           if [[ "$RUNNER_OS" == Linux ]]; then
-            chmod +x "editor/$EDITOR" addons/godot_mcp/bin/godot-mcp
+            chmod +x "editor/$EDITOR"
           fi
           python -c 'import os, pathlib; print("GODOT_BIN=" + str(pathlib.Path("editor", os.environ["EDITOR"]).resolve()))' >> "$GITHUB_ENV"
-      - name: Run native server tests
-        run: go test -count=1 -v ./...
       - name: Test editor, MCP sessions, scene edits and game input
         run: python tests/integration.py
       - name: Exercise the graphical editor on a virtual display
@@ -114,7 +124,7 @@ jobs:
       - uses: actions/download-artifact@v8
         with:
           pattern: packages-*
-      - name: Check both platform archives and generate release checksums
+      - name: Verify archives and generate release checksums
         run: |
           (cd packages-Linux && sha256sum -c SHA256SUMS)
           (cd packages-Windows && sha256sum -c SHA256SUMS)
@@ -123,8 +133,8 @@ jobs:
             test "$GITHUB_REF_NAME" = "v$version"
           fi
           mkdir release
-          cp packages-Linux/godot-mcp-"$version"-{linux-x86_64,source,store}.zip release/
-          cp packages-Windows/godot-mcp-"$version"-windows-x86_64.zip release/
+          cp packages-Linux/godot-mcp-"$version".zip release/
+          cp packages-Linux/godot-mcp-"$version"-source.zip release/
           cp docs/thumbnail.png docs/RELEASE.md release/
           cd release
           sha256sum *.zip thumbnail.png > SHA256SUMS

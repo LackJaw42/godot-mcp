@@ -1,7 +1,12 @@
 * text=auto eol=lf
-*.zip binary
 *.png binary
-*.exe binary
 *.dll binary
 *.so binary
-addons/godot_mcp/bin/godot-mcp binary
+
+/.* export-ignore
+/Makefile export-ignore
+/README.md export-ignore
+/LICENSE export-ignore
+/docs export-ignore
+/native export-ignore
+/tests export-ignore
