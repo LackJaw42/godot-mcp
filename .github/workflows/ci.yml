@@ -15,7 +15,7 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: actions/setup-go@v6
         with:
           go-version: stable
@@ -36,7 +36,7 @@ jobs:
           echo "7f4e94c4c3a22644d55d161c15c3c0cb4aae2373a83af87e460bb8c0af7058be  $RUNNER_TEMP/llvm.tar.xz" | sha256sum -c -
           tar -xf "$RUNNER_TEMP/llvm.tar.xz" -C "$RUNNER_TEMP"
           make -B -j2 TARGET=windows CXX="$RUNNER_TEMP/$toolchain/bin/x86_64-w64-mingw32-clang++"
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: binaries
           path: addons/godot_mcp/bin/
@@ -60,7 +60,7 @@ jobs:
       PYTHONUTF8: '1'
       MCP_DIST: packages
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: actions/setup-go@v6
         with:
           go-version: stable
@@ -70,7 +70,7 @@ jobs:
       - name: Discard prebuilt files
         shell: bash
         run: rm -rf addons/godot_mcp/bin
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v8
         with:
           name: binaries
           path: addons/godot_mcp/bin
@@ -99,7 +99,7 @@ jobs:
           xvfb-run -a python tests/integration.py --graphical
       - name: Package and verify a clean installation
         run: python tests/package.py
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: packages-${{ runner.os }}
           path: packages/
@@ -110,8 +110,8 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/download-artifact@v4
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
         with:
           pattern: packages-*
       - name: Check both platform archives and generate release checksums
@@ -123,11 +123,12 @@ jobs:
             test "$GITHUB_REF_NAME" = "v$version"
           fi
           mkdir release
-          cp packages-Linux/godot-mcp-"$version"-{linux-x86_64,source}.zip release/
+          cp packages-Linux/godot-mcp-"$version"-{linux-x86_64,source,store}.zip release/
           cp packages-Windows/godot-mcp-"$version"-windows-x86_64.zip release/
+          cp docs/thumbnail.png docs/RELEASE.md release/
           cd release
-          sha256sum *.zip > SHA256SUMS
-      - uses: actions/upload-artifact@v4
+          sha256sum *.zip thumbnail.png > SHA256SUMS
+      - uses: actions/upload-artifact@v7
         with:
           name: release
           path: release/
@@ -141,7 +142,7 @@ jobs:
     permissions:
       contents: write
     steps:
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v8
         with:
           name: release
       - name: Publish tested ZIPs for the matching version tag
@@ -149,4 +150,4 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           sha256sum -c SHA256SUMS
-          gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --verify-tag --generate-notes *.zip SHA256SUMS
+          gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --verify-tag --title "Godot MCP $GITHUB_REF_NAME" --notes-file RELEASE.md *.zip thumbnail.png SHA256SUMS

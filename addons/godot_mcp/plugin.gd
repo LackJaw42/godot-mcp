@@ -291,6 +291,9 @@ func _toggle() -> void:
 		return
 	if _selected().is_empty() or bridge == null:
 		return
+	if not FileAccess.file_exists(EXE):
+		_stop("Missing server. Copy %s from the matching GitHub release into this project." % EXE)
+		return
 	# ZIP installers sometimes discard the Unix executable bit.
 	var path := ProjectSettings.globalize_path(EXE)
 	if OS.get_name() == "Linux" and FileAccess.file_exists(path):

@@ -1,61 +1,44 @@
 # Godot MCP
 
-Connect local MCP clients to the current Godot project. The bottom panel controls a per-project Go server. A C++ GDExtension applies operations on the Godot main thread.
+Use an MCP client to work with scenes, scripts and running games in Godot 4.8. Supports standard-precision Windows and Linux x86-64 builds.
 
 ## Installation
 
-1. Use standard-precision Godot 4.8 on Windows or Linux x86-64. Extract the ZIP for your platform at the project root, keeping `res://addons/godot_mcp/plugin.cfg` intact.
-2. Open the project and let the initial import finish. If installing while the editor is open, restart it to load the native library.
-3. Under **Project → Project Settings → Addons → Plugins**, enable **Godot MCP**.
-4. In the **Godot MCP** bottom panel, check the installed AI clients you want and click **Start server**. The plugin remembers your selection per project. It registers each client for this project and grants **Edit and run** access when it connects.
-5. When the badge says **Waiting**, open the client yourself in the project directory or reload its MCP configuration. Complete any sign-in, workspace trust or MCP activation prompts. Look for a green **Connected** badge.
+For a complete install, extract the [desktop ZIP for your operating system](https://github.com/LackJaw42/godot-mcp/releases/tag/v0.6.0) next to `project.godot` with the editor closed. Reopen the project, wait for import and enable **Godot MCP** under **Project → Project Settings → Addons → Plugins**.
 
-## Dashboard
+### Store installation
 
-| Color | Server | AI client |
-|---|---|---|
-| Green | Running | A real MCP session has initialized with access |
-| Amber | Starting | Configuring, waiting for a connection, connecting or paused |
-| Gray | Stopped | Off, selected while stopped, or disconnected |
-| Red | Startup or communication failure | Configuration or tool error. Check the message or hover over the badge. |
+The Store ZIP includes both native bridges and requires the matching local server. Close the editor, download the [v0.6.0 desktop ZIP](https://github.com/LackJaw42/godot-mcp/releases/tag/v0.6.0) for your system and copy **only** the following file into the same path in your project.
 
-- Check another client while the server is running to register it. Other clients keep their sessions. Uncheck a client to revoke access and disconnect every session using that profile. Check it again to retry.
-- Under **Live sessions**, change a session to **Read only** or **Paused** at any time. **Disconnect** ends just that session. New connections with a valid activation start with edit access. Uncheck the profile to block reconnections.
-- A tool error stays red until the next successful call. A running server can have zero connected clients. **Waiting** means the registration is ready and the server will keep listening.
+- Windows — `addons/godot_mcp/bin/godot-mcp.exe`
+- Linux — `addons/godot_mcp/bin/godot-mcp`
 
-## Connecting manually
+Reopen the project and enable the plugin. Linux restores the server's executable permission at startup.
 
-| AI client | Run in the project directory | Temporary registration |
-|---|---|---|
-| Codex | `codex` | `.codex/config.toml` |
+## First connection
+
+In the **Godot MCP** bottom panel, select a trusted client and click **Start server**. **Waiting** means the project registration is ready. Start the client manually from the folder containing `project.godot` or reload its MCP settings. Approve the connection in your client if prompted.
+
+| Client | Command | Temporary project file |
+| --- | --- | --- |
+| Antigravity CLI | `agy` | `.agents/mcp_config.json` |
 | Claude Code | `claude` | `.mcp.json` |
-| Antigravity | `agy` | `.agents/mcp_config.json` |
+| Codex | `codex` | `.codex/config.toml` |
 | Cursor | `cursor .` | `.cursor/mcp.json` |
 | VS Code | `code .` | `.vscode/mcp.json` |
 
-The plugin never starts a client or opens a terminal. If a client is already running, reload its MCP configuration after each server restart to pick up the new activation.
+When the badge turns green, ask “What nodes are in my current scene?” Try a small change in a test project, then undo it in Godot.
 
-For Antigravity, install [Antigravity CLI](https://antigravity.google/product/antigravity-cli) with workspace MCP support. Complete any workspace trust or MCP approval prompts in the terminal.
+## Access and cleanup
 
-The plugin adds a project entry named `godot`. It preserves unrelated entries and refuses to overwrite a different server using the same name. JSON configuration must be valid JSON without comments, duplicate keys or trailing commas. The plugin leaves global settings alone.
-
-Stop the server before committing or sharing the project. Each temporary entry contains absolute paths and a per-activation value authorizing the local relay to edit the project. Anyone with access to that value and the local user account could connect while the profile is active. On normal stop or deselection, the plugin revokes the activation and restores the original file or removes the file it created. If something else edited the file, the plugin leaves that version intact and logs a warning. The client window stays open.
-
-## Trust and recovery
-
-- Use trusted projects and clients. The plugin checks a per-profile activation in addition to the self-reported client label. The editor and client must run as the same user. Windows uses local named pipes restricted to that user. Linux uses private pipes in a shared user cache directory.
-- Read access exposes project content, screenshots, logs and runtime state. Project getters and resource loaders can execute project code. Edit access also allows script changes, tests, settings changes and running the project with your OS privileges. Use trusted projects and maintain backups.
-- Disconnect prevents further requests. Already dispatched edits may finish. **Stop game** ends the shared test process. **Stop server** ends every session and the managed game. A normal F5 run is separate.
-- Scene batches use editor undo. A script replacement saves one recovery copy in `.godot/mcp-backups`. Resource, import and settings writes persist immediately. Save open work before testing.
-- Games launched with `run_game` use a debug SceneTree wrapper and a separate process. Custom main loops and games relying on specific launch arguments may need adaptation. Image capture and shader diagnostics require a graphical session.
-- The editor plugin requests exclusion of its files during export. Also exclude `addons/godot_mcp/*` in release presets and verify the exported contents for your target.
-
-## First request
-
-Ask a connected client to inspect the selected node and summarize its script, groups and connections. For an edit, ask it to fetch the scene revision, add a Label, save, run the scene and report diagnostics.
+- **Edit and run** is the default. A connected client can change files and run code as your user. Use trusted projects and clients, and keep backups.
+- **Read only** allows inspection of project content, logs and screenshots. Project getters and resource loaders can still run project code. **Paused** blocks requests. A client may send project context to its AI provider.
+- **Disconnect** ends one session. Uncheck a client to revoke its access and prevent reconnection. Changes already in progress may finish.
+- **Stop server** ends all sessions and the managed game. It restores the previous project files or removes temporary ones. Stop before committing or sharing. If you edited a registration file while connected, review it for stale `godot` entries and activation values. Global client settings are untouched.
+- **Before exporting**, stop the server and add `addons/godot_mcp/*` to the preset's exclusion filter. Check that the exported game contains no plugin files or bridge references.
 
 ## Troubleshooting
 
-If a client does not connect, check its window for sign-in and workspace trust prompts. Make sure the project directory is writable. If necessary, uncheck and recheck the affected client, then reload its MCP configuration or restart the client. On Linux the editor restores the server executable bit at start. The Linux binary needs a recent C++ runtime with GLIBCXX_3.4.31. Rebuild from source if needed.
-
-Stop the server, disable the plugin and close the editor before replacing the native library or removing the addon. No project autoload is installed.
+- **Waiting** — Run the client as the same user in the project folder. Reload its MCP settings after each server restart and check sign-in or trust prompts. Antigravity requires a CLI version with workspace MCP support.
+- **Error** — Hover over the badge for details. Check write access, valid JSON without comments or trailing commas, and conflicts with an existing `godot` entry. Uncheck and reselect the client to retry.
+- **Missing bridge or server** — Verify the installed platform and files. On Linux use a current C++ runtime with GLIBCXX_3.4.31 or newer. Close Godot before replacing native files.

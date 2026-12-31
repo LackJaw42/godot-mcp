@@ -207,7 +207,7 @@ func (b *broker) serve(c *session, in io.Reader, out io.Writer) {
 			default:
 				version = "2025-11-25"
 			}
-			resp["result"] = M{"protocolVersion": version, "capabilities": M{"tools": M{}}, "serverInfo": M{"name": "godot-mcp", "version": "0.4.0"}, "instructions": "Read editor state before edits. Save before launching. Use res:// paths and relative node paths."}
+			resp["result"] = M{"protocolVersion": version, "capabilities": M{"tools": M{}}, "serverInfo": M{"name": "godot-mcp", "version": "0.6.0"}, "instructions": "Read editor state before edits. Save before launching. Use res:// paths and relative node paths."}
 		case "ping":
 			resp["result"] = M{}
 		case "tools/list":
