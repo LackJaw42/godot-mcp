@@ -1,0 +1,152 @@
+name: Godot MCP
+
+on:
+  push:
+    branches: ['**']
+    tags: ['v*']
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v6
+        with:
+          go-version: stable
+      - name: Check dependencies, formatting and platform-specific code
+        run: |
+          go mod download
+          go mod verify
+          go mod tidy -diff
+          test -z "$(gofmt -l server)"
+          go vet ./...
+          GOOS=windows go vet ./...
+          go test -count=1 -race -cover ./...
+      - name: Build Linux and Windows from source
+        run: |
+          make -B -j2
+          toolchain=llvm-mingw-20261215-ucrt-ubuntu-22.04-x86_64
+          curl -fsSL --retry 3 "https://github.com/mstorsjo/llvm-mingw/releases/download/20261215/$toolchain.tar.xz" -o "$RUNNER_TEMP/llvm.tar.xz"
+          echo "7f4e94c4c3a22644d55d161c15c3c0cb4aae2373a83af87e460bb8c0af7058be  $RUNNER_TEMP/llvm.tar.xz" | sha256sum -c -
+          tar -xf "$RUNNER_TEMP/llvm.tar.xz" -C "$RUNNER_TEMP"
+          make -B -j2 TARGET=windows CXX="$RUNNER_TEMP/$toolchain/bin/x86_64-w64-mingw32-clang++"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: binaries
+          path: addons/godot_mcp/bin/
+          if-no-files-found: error
+
+  test:
+    needs: build
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-24.04
+            editor: Godot_v4.8-stable_linux.x86_64
+            sha512: 3b56f9fe8f0ea24c9af9ed820d6f7897664aef4aa0fba5fa8cfc2ed6022782bba1a7a1ca69b940e680b0e942b3e154c651db1609c9eb9c96f31f2fad8352193b
+          - os: windows-2025
+            editor: Godot_v4.8-stable_win64.exe
+            sha512: 77434f7784af1cdec189904028a8ba1fe491c101d95eed480f9fe09d960eb33c06bd1115b03f5ad70a644315973b869296eb1cc9b8be45940b0acce4a0dd9b7a
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    env:
+      PYTHONUTF8: '1'
+      MCP_DIST: packages
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v6
+        with:
+          go-version: stable
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.12'
+      - name: Discard prebuilt files
+        shell: bash
+        run: rm -rf addons/godot_mcp/bin
+      - uses: actions/download-artifact@v4
+        with:
+          name: binaries
+          path: addons/godot_mcp/bin
+      - name: Install verified Godot 4.8
+        shell: bash
+        env:
+          EDITOR: ${{ matrix.editor }}
+          SHA512: ${{ matrix.sha512 }}
+        run: |
+          curl -fsSL --retry 3 "https://github.com/godotengine/godot-builds/releases/download/4.8-stable/$EDITOR.zip" -o godot.zip
+          echo "$SHA512  godot.zip" | sha512sum -c -
+          python -m zipfile -e godot.zip editor
+          if [[ "$RUNNER_OS" == Linux ]]; then
+            chmod +x "editor/$EDITOR" addons/godot_mcp/bin/godot-mcp
+          fi
+          python -c 'import os, pathlib; print("GODOT_BIN=" + str(pathlib.Path("editor", os.environ["EDITOR"]).resolve()))' >> "$GITHUB_ENV"
+      - name: Run native server tests
+        run: go test -count=1 -v ./...
+      - name: Test editor, MCP sessions, scene edits and game input
+        run: python tests/integration.py
+      - name: Exercise the graphical editor on a virtual display
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y xvfb xauth libgl1-mesa-dri
+          xvfb-run -a python tests/integration.py --graphical
+      - name: Package and verify a clean installation
+        run: python tests/package.py
+      - uses: actions/upload-artifact@v4
+        with:
+          name: packages-${{ runner.os }}
+          path: packages/
+          if-no-files-found: error
+
+  assemble:
+    needs: test
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: packages-*
+      - name: Check both platform archives and generate release checksums
+        run: |
+          (cd packages-Linux && sha256sum -c SHA256SUMS)
+          (cd packages-Windows && sha256sum -c SHA256SUMS)
+          version=$(sed -n 's/^version="\(.*\)"$/\1/p' addons/godot_mcp/plugin.cfg)
+          if [[ "$GITHUB_REF_TYPE" == tag ]]; then
+            test "$GITHUB_REF_NAME" = "v$version"
+          fi
+          mkdir release
+          cp packages-Linux/godot-mcp-"$version"-{linux-x86_64,source}.zip release/
+          cp packages-Windows/godot-mcp-"$version"-windows-x86_64.zip release/
+          cd release
+          sha256sum *.zip > SHA256SUMS
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release
+          path: release/
+          if-no-files-found: error
+
+  publish:
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+    needs: assemble
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: release
+      - name: Publish tested ZIPs for the matching version tag
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          sha256sum -c SHA256SUMS
+          gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --verify-tag --generate-notes *.zip SHA256SUMS
