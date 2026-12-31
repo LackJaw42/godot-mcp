@@ -1,10 +1,12 @@
 """Run a real editor, stdio clients and a game in an isolated project."""
+import base64
 import json
 import os
 from pathlib import Path
 import queue
 import threading
 import shutil
+import struct
 import subprocess
 import tempfile
 import tomllib
@@ -14,6 +16,7 @@ import time
 ROOT = Path(__file__).resolve().parents[1]
 ADDON = Path("addons/godot_mcp")
 WINDOWS = os.name == "nt"
+GRAPHICAL = "--graphical" in sys.argv
 EXE = ADDON / ("bin/godot-mcp.exe" if WINDOWS else "bin/godot-mcp")
 GODOT = os.environ.get("GODOT_BIN") or shutil.which("godot")
 assert GODOT, "Set GODOT_BIN to the Godot 4.8 executable"
@@ -86,6 +89,10 @@ func _test_controls() -> void:
 							session.mode.item_selected.emit(int(command))
 			DirAccess.remove_absolute(path)
 """
+# Count only successful calls, including those from a second session.
+covered = set()
+
+
 class Client:
     def __init__(self, label):
         self.label = label
@@ -126,7 +133,14 @@ class Client:
         assert result.get("isError", False) == fail, (name, args, result)
         if fail:
             return result["content"][0]["text"]
-        return result["structuredContent"]
+        value = result["structuredContent"]
+        if name == "capture_game" or (name == "editor_view" and args.get("action") == "capture"):
+            image = next(part for part in result["content"] if part["type"] == "image")
+            png = base64.b64decode(image["data"], validate=True)
+            assert image["mimeType"] == "image/png" and png.startswith(b"\x89PNG\r\n\x1a\n")
+            assert struct.unpack(">II", png[16:24]) == (value["width"], value["height"])
+        covered.add(name)
+        return value
 
 def wait(fn):
     for _ in range(1400):
@@ -245,6 +259,12 @@ def exercise():
     a("apply_scene_changes",revision=rev,operations=[dict(op="attach",resource=path,path="Player")])
     a("manage_scene",action="save")
     print("Saved scene",Path("main.tscn").read_text(),flush=True)
+    Path("qa.gd").write_text("extends SceneTree\nfunc _initialize():\n    print('CLI test OK')\n    quit()\n")
+    cli = a("project_cli", action="test", path="res://qa.gd")
+    assert cli["success"] and "CLI test OK" in str(cli), cli
+    if GRAPHICAL:
+        a("editor_view", action="focus", path="Player", dimension=2)
+        a("editor_view", action="capture", dimension=2, width=320)
     a("run_game",headless=True)
     assert len(a("inspect_runtime")["nodes"])==3
     assert a("inspect_runtime",mode="performance")["nodes"]>0
@@ -257,8 +277,17 @@ def exercise():
     assert "rendered" in a("capture_game",fail=True)
     print("Playtest",result,a("get_diagnostics"),flush=True)
     a("stop_game")
+    if GRAPHICAL:
+        a("run_game", headless=False)
+        a("run_test_sequence", steps=[dict(kind="wait", frames=5)])
+        a("send_input", kind="move", x=32, y=64)
+        a("capture_game", width=320)
+        a("stop_game")
     a("manage_scene",action="create",name="Level",type="Node3D",path="res://level.tscn")
     assert Path("level.tscn").exists()
+    if GRAPHICAL:
+        a("editor_view", action="camera", dimension=3, position=[2,3,4], target=[0,0,0])
+        a("editor_view", action="capture", dimension=3, width=320)
     a("manage_resource",action="update",path="res://box.tres",properties={"size":{"type":"Vector3","args":[4,4,4]}})
     assert "4" in a("manage_resource",action="inspect",path="res://box.tres")["properties"]["size"]
     a("manage_resource",action="create",type="AudioBusLayout",path="res://buses.tres",properties={"bus/1/name":"Music"})
@@ -313,6 +342,10 @@ def exercise():
     control("Claude Code","on")
     control("Claude Code","expect Waiting")
     assert "godot" in json.loads(Path(".mcp.json").read_text(encoding="utf-8"))["mcpServers"]
+    if GRAPHICAL:
+        names = {tool["name"] for tool in a.tools}
+        assert names == covered, names - covered
+        print(f"All {len(names)} MCP tools returned successful results")
     Path("quit.test").touch()
     a.p.wait(timeout=5)
 
@@ -352,7 +385,7 @@ def run():
     assert "bridge.gdextension" in Path(".godot/extension_list.cfg").read_text()
     Path("project.godot").write_text(PROJ+PLUGINS)
     with open("editor.log","w") as log:
-        display = ["--rendering-method", "gl_compatibility", "--rendering-driver", "opengl3", "--audio-driver", "Dummy"] if "--graphical" in sys.argv else ["--headless"]
+        display = ["--rendering-method", "gl_compatibility", "--rendering-driver", "opengl3", "--audio-driver", "Dummy"] if GRAPHICAL else ["--headless"]
         p=subprocess.Popen([GODOT,*display,"--editor","main.tscn"],stdout=log,stderr=log)
         try:
             wait(lambda:p.poll() is not None or Path(".cursor/mcp.json").exists())
