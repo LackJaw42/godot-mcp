@@ -7,32 +7,35 @@ Connect local MCP clients to the current Godot project. The bottom panel control
 1. Use standard-precision Godot 4.8 on Windows or Linux x86-64. Extract the ZIP for your platform at the project root, keeping `res://addons/godot_mcp/plugin.cfg` intact.
 2. Open the project and let the initial import finish. If installing while the editor is open, restart it to load the native library.
 3. Under **Project → Project Settings → Addons → Plugins**, enable **Godot MCP**.
-4. In the **Godot MCP** bottom panel, check the installed AI clients you want and click **Start server**. The plugin remembers your selection per project. It opens the clients in the project and grants **Edit and run** access as they connect.
-5. Complete any sign-in, workspace trust or MCP activation prompts in the client itself. Look for a green **Connected** badge.
+4. In the **Godot MCP** bottom panel, check the installed AI clients you want and click **Start server**. The plugin remembers your selection per project. It registers each client for this project and grants **Edit and run** access when it connects.
+5. When the badge says **Waiting**, open the client yourself in the project directory or reload its MCP configuration. Complete any sign-in, workspace trust or MCP activation prompts. Look for a green **Connected** badge.
 
 ## Dashboard
 
 | Color | Server | AI client |
 |---|---|---|
 | Green | Running | A real MCP session has initialized with access |
-| Amber | Starting | Launching, paused, or waiting for the application to connect |
+| Amber | Starting | Configuring, waiting for a connection, connecting or paused |
 | Gray | Stopped | Off, selected while stopped, or disconnected |
-| Red | Startup or communication failure | Setup, launch or tool error. Check the message or hover over the badge. |
+| Red | Startup or communication failure | Configuration or tool error. Check the message or hover over the badge. |
 
-- Check another client while the server is running to launch it. Other clients keep their sessions. Uncheck a client to revoke access and disconnect every session using that profile. Check it again to retry.
+- Check another client while the server is running to register it. Other clients keep their sessions. Uncheck a client to revoke access and disconnect every session using that profile. Check it again to retry.
 - Under **Live sessions**, change a session to **Read only** or **Paused** at any time. **Disconnect** ends just that session. New connections with a valid activation start with edit access. Uncheck the profile to block reconnections.
-- A tool error stays red until the next successful call. A running server can have zero connected clients. After 20 seconds without initialization, the dashboard flags **No connection** and continues listening.
+- A tool error stays red until the next successful call. A running server can have zero connected clients. **Waiting** means the registration is ready and the server will keep listening.
 
-## Automatic startup
+## Connecting manually
 
-| AI client | Program | Temporary registration |
+| AI client | Run in the project directory | Temporary registration |
 |---|---|---|
-| Codex | `codex` in a terminal | `.codex/config.toml` |
-| Claude Code | `claude` in a terminal | `.mcp.json` |
-| Cursor | `cursor` in a new window | `.cursor/mcp.json` |
-| VS Code | `code` in a new window | `.vscode/mcp.json` |
+| Codex | `codex` | `.codex/config.toml` |
+| Claude Code | `claude` | `.mcp.json` |
+| Antigravity | `agy` | `.agents/mcp_config.json` |
+| Cursor | `cursor .` | `.cursor/mcp.json` |
+| VS Code | `code .` | `.vscode/mcp.json` |
 
-The broker looks for installed programs on PATH. Windows supports `.exe`, `.cmd` and `.bat` launchers. Linux also checks `~/.local/bin` and opens terminal clients in x-terminal-emulator, GNOME Terminal, Konsole, Alacritty, Kitty, XTerm or Foot. A missing application or conflicting entry is reported for that profile independently.
+The plugin never starts a client or opens a terminal. If a client is already running, reload its MCP configuration after each server restart to pick up the new activation.
+
+For Antigravity, install [Antigravity CLI](https://antigravity.google/product/antigravity-cli) with workspace MCP support. Complete any workspace trust or MCP approval prompts in the terminal.
 
 The plugin adds a project entry named `godot`. It preserves unrelated entries and refuses to overwrite a different server using the same name. JSON configuration must be valid JSON without comments, duplicate keys or trailing commas. The plugin leaves global settings alone.
 
@@ -53,6 +56,6 @@ Ask a connected client to inspect the selected node and summarize its script, gr
 
 ## Troubleshooting
 
-If a client does not connect, check its window for sign-in and workspace trust prompts. Make sure the program is available to Godot and the project directory is writable. If necessary, uncheck and recheck the affected client. A fresh launch opens a new session and leaves existing windows alone. On Linux the editor restores the server executable bit at start. The Linux binary needs a recent C++ runtime with GLIBCXX_3.4.31. Rebuild from source if needed.
+If a client does not connect, check its window for sign-in and workspace trust prompts. Make sure the project directory is writable. If necessary, uncheck and recheck the affected client, then reload its MCP configuration or restart the client. On Linux the editor restores the server executable bit at start. The Linux binary needs a recent C++ runtime with GLIBCXX_3.4.31. Rebuild from source if needed.
 
 Stop the server, disable the plugin and close the editor before replacing the native library or removing the addon. No project autoload is installed.

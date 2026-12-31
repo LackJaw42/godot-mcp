@@ -1,4 +1,4 @@
-"""Run a real editor, two stdio clients and a game in an isolated project."""
+"""Run a real editor, stdio clients and a game in an isolated project."""
 import json
 import os
 from pathlib import Path
@@ -151,10 +151,13 @@ def rejected(label, activation=""):
 def read_entry(label):
     if label=="Codex":
         return tomllib.loads(Path(".codex/config.toml").read_text(encoding="utf-8"))["mcp_servers"]["godot"]
-    return json.loads(Path(".cursor/mcp.json").read_text(encoding="utf-8"))["mcpServers"]["godot"]
+    path = {"Cursor":".cursor/mcp.json", "Antigravity":".agents/mcp_config.json"}[label]
+    return json.loads(Path(path).read_text(encoding="utf-8"))["mcpServers"]["godot"]
 
 def exercise():
-    wait(lambda:Path("home/Codex.ok").exists() and Path("home/Cursor.ok").exists())
+    control("Codex","expect Waiting")
+    control("Cursor","expect Waiting")
+    assert not Path("home/launched").exists()
     assert not Path(".mcp.json").exists()
     control("VS Code","expect Error")
     control("Claude Code","expect Off")
@@ -165,6 +168,19 @@ def exercise():
     control("Cursor","expect Connected")
     assert len(a.tools)>=23
     assert a("get_editor_state")["scene"]=="res://main.tscn"
+    control("Antigravity","on")
+    control("Antigravity","expect Waiting")
+    assert not Path("home/launched").exists()
+    agy=Client("Antigravity")
+    control("Antigravity","expect Connected")
+    assert agy("get_editor_state")["scene"]=="res://main.tscn"
+    key=read_entry("Antigravity")["env"]["GODOT_MCP_ACTIVATION"]
+    rejected("Cursor", key)
+    control("Antigravity","off")
+    agy.p.wait(timeout=3)
+    rejected("Antigravity", key)
+    assert not Path(".agents/mcp_config.json").exists()
+    assert not Path("home/.gemini/config/mcp_config.json").exists()
     b.access(0)
     control("Cursor","expect Paused")
     assert "permission" in b("get_editor_state",fail=True)
@@ -189,9 +205,8 @@ def exercise():
     control("Cursor","expect Off")
     control("Codex","expect Connected")
     assert not Path(".cursor/mcp.json").exists()
-    Path("home/Cursor.ok").unlink()
     control("Cursor","on")
-    wait(lambda: Path("home/Cursor.ok").exists())
+    control("Cursor","expect Waiting")
     rejected("Cursor", old_key)
     b=Client("Cursor")
     control("Cursor","expect Connected")
@@ -294,7 +309,10 @@ def exercise():
     unexpected=[e for e in diagnostics["entries"] if e.get("file","") not in ("drivers/unix/net_socket_unix.cpp","core/io/tcp_server.cpp")]
     assert not unexpected,unexpected
     control("Cursor","expect Disconnected")
-    assert Path("home/Codex.ok").read_text()=="ok"
+    # Even an uninstalled client can be registered for later use.
+    control("Claude Code","on")
+    control("Claude Code","expect Waiting")
+    assert "godot" in json.loads(Path(".mcp.json").read_text(encoding="utf-8"))["mcpServers"]
     Path("quit.test").touch()
     a.p.wait(timeout=5)
 
@@ -308,47 +326,25 @@ def run():
     os.environ["XDG_CACHE_HOME"]=str(Path.cwd()/"home/.cache")
     Path("home/.gdignore").parent.mkdir()
     Path("home/.gdignore").touch()
-    # Use stand-in launchers in a private PATH. Both clients consume the
-    # generated config and perform a real MCP call without editor approval.
+    # Detect any automatic client or terminal launch. Only Client() above
+    # should start a relay from a temporary registration.
     home=Path("home").resolve()
     (home/"bin").mkdir()
-
-    stub = """#!"""+sys.executable+"""
-import json, os, subprocess, sys, tomllib
-from pathlib import Path
-root=Path.cwd()
-label="Codex" if Path(sys.argv[0]).stem=="codex" else "Cursor"
-if os.name!="nt" or label=="Cursor":
-    assert Path(sys.argv[-1]).resolve()==root
-if label=="Codex":
-    entry=tomllib.loads((root/".codex/config.toml").read_text(encoding="utf-8"))["mcp_servers"]["godot"]
-else:
-    entry=json.loads((root/".cursor/mcp.json").read_text(encoding="utf-8"))["mcpServers"]["godot"]
-proc=subprocess.Popen([entry["command"], *entry["args"]],stdin=subprocess.PIPE,stdout=subprocess.PIPE,text=True,env={**os.environ,**entry["env"]})
-def rpc(method,params):
-    print(json.dumps({"jsonrpc":"2.0","method":method,"id":1,"params":params}),file=proc.stdin,flush=True)
-    return json.loads(proc.stdout.readline())["result"]
-rpc("initialize",{"clientInfo":{"name":label}})
-assert rpc("tools/call",{"name":"get_editor_state"})["structuredContent"]["scene"]=="res://main.tscn"
-proc.stdin.close()
-proc.wait(timeout=5)
-with (root/"home"/(label+".ok")).open("a") as out:
-    out.write("ok")
-"""
     if WINDOWS:
         os.environ.update(USERPROFILE=str(home), LOCALAPPDATA=str(home/"local"),
-                          APPDATA=str(home/"roaming"), TEST_PYTHON=sys.executable)
-        for name in ("codex","cursor"):
-            (home/"bin"/(name+".py")).write_text(stub, encoding="utf-8")
-            (home/"bin"/(name+".cmd")).write_text(
-                '@"%TEST_PYTHON%" "%~dpn0.py" %* > "home\\'+name+'.log" 2>&1\n')
-    else:
-        (home/"bin/x-terminal-emulator").write_text('#!/bin/sh\nshift\nexec "$@"\n')
-        for name in ("codex","cursor"):
-            (home/"bin"/name).write_text(stub)
-        for name in ("codex","cursor","x-terminal-emulator"):
-            (home/"bin"/name).chmod(0o755)
+                          APPDATA=str(home/"roaming"))
+    for name in ("codex","cursor","agy","code","x-terminal-emulator"):
+        if WINDOWS:
+            (home/"bin"/(name+".cmd")).write_text('@echo %~n0 >> "%USERPROFILE%\\launched"\n')
+        else:
+            program=home/"bin"/name
+            program.write_text('#!/bin/sh\necho "$0" >> "$HOME/launched"\n')
+            program.chmod(0o755)
     os.environ["PATH"]=str(home/"bin")
+    # A conflicting entry must fail independently of the waiting clients.
+    Path(".vscode").mkdir()
+    conflict='{"servers":{"godot":{"command":"other"}}}'
+    Path(".vscode/mcp.json").write_text(conflict)
     Path(".codex").mkdir()
     Path(".codex/config.toml").write_text("# keep this comment")
     with open("import.log","w") as log:
@@ -359,21 +355,20 @@ with (root/"home"/(label+".ok")).open("a") as out:
         display = ["--rendering-method", "gl_compatibility", "--rendering-driver", "opengl3", "--audio-driver", "Dummy"] if "--graphical" in sys.argv else ["--headless"]
         p=subprocess.Popen([GODOT,*display,"--editor","main.tscn"],stdout=log,stderr=log)
         try:
-            wait(lambda:p.poll() is not None or Path("home/Codex.ok").exists())
+            wait(lambda:p.poll() is not None or Path(".cursor/mcp.json").exists())
             assert p.poll() is None
-            time.sleep(1)
             exercise()
             assert p.wait(timeout=10)==0
             assert Path(".codex/config.toml").read_text(encoding="utf-8")=="# keep this comment"
             assert not Path(".cursor/mcp.json").exists()
+            assert not Path(".mcp.json").exists()
+            assert Path(".vscode/mcp.json").read_text()==conflict
+            assert not (home/"launched").exists()
         finally:
             if p.poll() is None:
                 p.terminate()
                 p.wait(timeout=5)
             text=Path("editor.log").read_text(encoding="utf-8", errors="replace")
-            if p.returncode:
-                for logfile in Path("home").glob("*.log"):
-                    print(logfile,logfile.read_text(errors="replace")[-1200:])
             if p.returncode or "SCRIPT ERROR" in text or "ERROR: Assertion" in text:
                 print(text[-4000:])
             assert "SCRIPT ERROR" not in text and "ERROR: Assertion" not in text

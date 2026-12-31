@@ -104,8 +104,7 @@ func BenchmarkValidateBatch(b *testing.B) {
 }
 
 func TestPerClientSetup(t *testing.T) {
-	for label, spec := range launchers {
-		path := spec.file
+	for label, path := range clientFiles {
 		t.Run(label, func(t *testing.T) {
 			root := t.TempDir()
 			t.Chdir(root)
@@ -138,8 +137,7 @@ func TestPerClientSetup(t *testing.T) {
 			if _, err := register(root, label, key); err != nil || read() != before {
 				t.Fatal("setup should be idempotent", err)
 			}
-			for other, spec := range launchers {
-				file := spec.file
+			for other, file := range clientFiles {
 				if other != label {
 					if _, err := os.Stat(file); !os.IsNotExist(err) {
 						t.Fatalf("unexpected change to %s", other)
@@ -207,7 +205,7 @@ func TestSetupRejectsConflicts(t *testing.T) {
 
 func TestPreserveConcurrentChanges(t *testing.T) {
 	root := t.TempDir()
-	for label := range launchers {
+	for label := range clientFiles {
 		r, err := register(root, label, randomID())
 		if err != nil {
 			t.Fatal(err)

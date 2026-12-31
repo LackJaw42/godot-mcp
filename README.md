@@ -31,6 +31,8 @@ Close the project, copy `addons/godot_mcp/` into your project’s `addons/` fold
 
 ## Install in Godot
 
+For manual client startup and Antigravity support, copy the current [add-on folder](addons/godot_mcp/) to your project's `addons/` directory with Godot closed, then follow step 3. The older 0.4.0 release ZIPs below still launch clients automatically.
+
 1. Close the project and download the add-on for [Windows x86-64](dist/godot-mcp-0.4.0-windows-x86_64.zip?raw=true) or [Linux x86-64](dist/godot-mcp-0.4.0-linux-x86_64.zip?raw=true).
 2. Extract the ZIP into the folder containing `project.godot`. Check that `addons/godot_mcp/plugin.cfg` exists there.
 3. Reopen the project and wait for the import to finish. Go to **Project → Project Settings → Addons → Plugins** and check **On** next to **Godot MCP**.
@@ -39,7 +41,9 @@ Close the project, copy `addons/godot_mcp/` into your project’s `addons/` fold
 
 ## Use Godot MCP in the editor
 
-Open **Godot MCP** in the bottom panel. Select a trusted client under **AI clients** and click **Start server**. The plugin opens the client with **Edit and run** access.
+Open **Godot MCP** in the bottom panel. Select a trusted client under **AI clients** and click **Start server**. When the badge says **Waiting**, open the client yourself in the project directory or reload its MCP configuration. Each connection starts with **Edit and run** access.
+
+For **Antigravity**, run `agy` from the folder containing `project.godot` after starting the server.
 
 ![Cursor selected in the Godot MCP panel with Start server at the top right](docs/start-server.png)
 

@@ -181,12 +181,12 @@ func _enter_tree() -> void:
 		check.text = title
 		check.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 		check.button_pressed = selected.has(title)
-		check.tooltip_text = "Start this client with edit access. Unchecking disconnects it without closing its window."
+		check.tooltip_text = "Allow this client to connect with edit and run access. Uncheck to disconnect it."
 		check.toggled.connect(_selection_changed)
 		row.add_child(check)
 		var badge := _label(row, "")
-		profiles[title] = {"check":check, "badge":badge, "error":"", "state":"", "since":0}
-	var trust := _label(panel, "Starting opens selected clients with edit and run access. Unchecking a client disconnects it.")
+		profiles[title] = {"check":check, "badge":badge, "error":"", "state":""}
+	var trust := _label(panel, "Selected clients get edit and run access when they connect. Open them manually.")
 	trust.add_theme_color_override("font_color", _color(IDLE))
 	trust.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	_refresh()
@@ -251,10 +251,10 @@ func _refresh() -> void:
 			_badge(item.badge, "Connecting", WAIT)
 		elif item.state == "disconnected":
 			_badge(item.badge, "Disconnected", IDLE)
-		elif item.state == "timeout":
-			_badge(item.badge, "No connection", WAIT, "Check the client for sign-in, trust, or MCP prompts.")
+		elif item.state == "waiting":
+			_badge(item.badge, "Waiting", WAIT, "Open the client in this project or reload its MCP configuration.")
 		elif running:
-			_badge(item.badge, "Starting", WAIT)
+			_badge(item.badge, "Configuring", WAIT)
 		else:
 			_badge(item.badge, "Selected", IDLE)
 	var total := _selected().size()
@@ -264,36 +264,25 @@ func _refresh() -> void:
 	if total == 0:
 		empty.text = "Select the AI clients you want to use. All others stay off."
 	elif not ready_for_clients:
-		empty.text = "Start the server to configure and open the selected clients in this project."
+		empty.text = "Start the server to register the selected clients for this project."
 	else:
-		empty.text = "Connecting to selected clients. Complete any sign-in or trust prompts in their windows."
+		empty.text = "Open a selected client in this project or reload its MCP configuration."
 	var problems := PackedStringArray()
-	var tone := WAIT
 	for title in profiles:
 		var item: Dictionary = profiles[title]
 		if item.error:
-			tone = ERROR
 			problems.append("%s — %s" % [title, item.error])
-		elif item.state == "timeout":
-			problems.append("%s has not connected. Check the client for sign-in or trust prompts." % title)
 	if running:
-		_message("\n".join(problems), tone)
-		if total > 0 and _all_inactive():
-			empty.text = "Uncheck and reselect a client to retry."
+		_message("\n".join(problems), ERROR)
+		if total > 0 and problems.size() == total:
+			empty.text = "Resolve the configuration errors, then uncheck and reselect a client to retry."
 
-func _all_inactive() -> bool:
-	for title in _selected():
-		if profiles[title].state not in ["disconnected", "timeout", "error"]:
-			return false
-	return true
-
-func _launch_state(event: Dictionary) -> void:
+func _registration_state(event: Dictionary) -> void:
 	if not profiles.has(event.label) or not profiles[event.label].check.button_pressed:
 		return
 	var item: Dictionary = profiles[event.label]
 	item.error = event.error
 	item.state = event.state
-	item.since = Time.get_ticks_msec()
 	_refresh()
 
 func _toggle() -> void:
@@ -426,8 +415,8 @@ func _process(_delta: float) -> void:
 				_connected(event)
 			"initialized", "client_status", "access", "disconnect":
 				_session_event(event)
-			"launch":
-				_launch_state(event)
+			"registration":
+				_registration_state(event)
 			"server_error":
 				_stop(event.message)
 			"stopped":
@@ -435,10 +424,6 @@ func _process(_delta: float) -> void:
 			_:
 				if event.get("tool") == "get_diagnostics":
 					_send({"id":event.id, "result":logger.query(event.args)})
-	for item in profiles.values():
-		if item.state == "launched" and Time.get_ticks_msec() - item.since > 20000:
-			item.state = "timeout"
-			_refresh()
 	if running and not ready_for_clients and Time.get_ticks_msec() > deadline:
 		_stop("Server startup timed out. Check Output for details.")
 

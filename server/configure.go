@@ -50,11 +50,11 @@ func readConfig(path string) ([]byte, error) {
 }
 
 func register(root, label, key string) (*registration, error) {
-	spec, ok := launchers[label]
+	file, ok := clientFiles[label]
 	if !ok {
 		return nil, errors.New("unsupported client")
 	}
-	path := filepath.Join(root, spec.file)
+	path := filepath.Join(root, file)
 	data, err := readConfig(path)
 	missing := os.IsNotExist(err)
 	if err != nil && !missing {

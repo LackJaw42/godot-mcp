@@ -20,7 +20,7 @@ Connect local AI clients to Godot through MCP. Select individual clients and mon
 
 ### Installation note
 
-Install the complete addon, restart Godot after native library changes, enable Godot MCP under Plugins, select installed clients in the bottom panel and click Start server. The plugin registers and launches selected clients with edit access. Complete any login or trust prompts in the client. Edit access can run project code. Use only with trusted projects and clients.
+Install the complete addon, restart Godot after native library changes, enable Godot MCP under Plugins, select installed clients in the bottom panel and click Start server. When the badge says Waiting, open the client in the project directory. New sessions have edit access. Complete any login or trust prompts in the client. Edit access can run project code. Use only with trusted projects and clients.
 
 ## Local release checks
 
@@ -33,7 +33,7 @@ GitHub Actions builds both targets, tests on each OS and collects the verified a
 - Each platform archive contains only the addon directory, its native binaries, metadata, UIDs, setup guide, license and dependency notices. It is the installable build.
 - The companion source archive contains Go and C++ code, Godot interface declarations, addon sources, tests, docs and build instructions. Build it before installation.
 - The package test opens the platform archive in a clean temporary project, runs a first Godot import and instantiates the native service. It checks version consistency, license, icon dimensions and the archive paths.
-- The integration suite uses an isolated editor, two simulated MCP clients and a debug game. It exercises project settings, client isolation, rollback, undo, resource edits and runtime input.
+- The integration suite uses an isolated editor, simulated Codex, Cursor and Antigravity clients and a debug game. It exercises project settings, client isolation, rollback, undo, resource edits and runtime input.
 
 ## Before publication
 
