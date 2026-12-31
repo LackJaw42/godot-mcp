@@ -10,7 +10,6 @@ import (
 	"strconv"
 	"strings"
 	"sync"
-	"syscall"
 	"time"
 )
 
@@ -90,7 +89,6 @@ func (b *broker) startGame(ctx context.Context, a M) (M, error) {
 		args = append(args, "--", scene)
 	}
 	cmd := exec.Command(b.engine, args...)
-	cmd.SysProcAttr = &syscall.SysProcAttr{Pdeathsig: syscall.SIGKILL}
 	r, w, e := os.Pipe()
 	if e != nil {
 		return nil, e
@@ -102,8 +100,8 @@ func (b *broker) startGame(ctx context.Context, a M) (M, error) {
 		return nil, e
 	}
 	defer reply.Close()
-	cmd.ExtraFiles = []*os.File{r, reply}
 	cmd.Env = append(os.Environ(), "GODOT_MCP_MANAGED=1")
+	configureGame(cmd, r, reply)
 	b.logs.mu.Lock()
 	b.logs.entries = nil
 	b.logs.mu.Unlock()

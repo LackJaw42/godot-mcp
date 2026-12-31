@@ -60,7 +60,7 @@ func register(root, label, key string) (*registration, error) {
 	if err != nil && !missing {
 		return nil, err
 	}
-	command := filepath.Join(root, "addons/godot_mcp/bin/godot-mcp")
+	command := filepath.Join(root, "addons/godot_mcp/bin", serverBinary)
 	args := []string{"--project", root, "--client", label}
 	r := &registration{path: path, original: data, created: missing}
 	if label == "Codex" {

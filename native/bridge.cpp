@@ -1,9 +1,11 @@
 #include "value.h"
-#include <cstring>
-#include <fcntl.h>
-#include <spawn.h>
-#include <sys/wait.h>
-#include <unistd.h>
+#ifdef _WIN32
+#include "transport_windows.h"
+#define MCP_EXPORT __declspec(dllexport)
+#else
+#include "transport_linux.h"
+#define MCP_EXPORT __attribute__((visibility("default")))
+#endif
 
 namespace gd {
 static GDExtensionClassLibraryPtr lib;
@@ -12,93 +14,33 @@ static constexpr auto classname = "GodotMCPBridge";
 
 // One bridge per process. Never block an editor frame waiting on a client.
 class Bridge {
-    int input = -1, output = -1;
-    pid_t child = -1;
+    Transport transport;
     string rx, tx;
     size_t sent = 0;
     bool runtime = false;
     V test_id;
-    void open(int in, int out) {
-        input = in;
-        output = out;
-        for (int fd : {in, out}) {
-            if (fcntl(fd, F_SETFL, fcntl(fd, F_GETFL) | O_NONBLOCK) < 0)
-                throw Error("Cannot open IPC");
-            fcntl(fd, F_SETFD, FD_CLOEXEC);
-        }
-    }
     void start() {
         if (!singleton("Engine")("is_editor_hint").yes())
             throw Error("Start the server from the editor");
-        if (input != -1)
+        if (transport.active())
             throw Error("Already running");
         string exe = settings()("globalize_path", "res://addons/godot_mcp/bin/godot-mcp").str();
         string root = settings()("globalize_path", "res://").str();
         string engine = singleton("OS")("get_executable_path").str();
-        if (access(exe.c_str(), X_OK))
-            throw Error("Server missing or not executable. Check installation.");
-        int in[2], out[2];
-        if (pipe2(in, O_CLOEXEC))
-            throw Error("pipe failed");
-        if (pipe2(out, O_CLOEXEC)) {
-            close(in[0]);
-            close(in[1]);
-            throw Error("pipe failed");
-        }
-        posix_spawn_file_actions_t io;
-        posix_spawn_file_actions_init(&io);
-        posix_spawn_file_actions_adddup2(&io, in[0], 0);
-        posix_spawn_file_actions_adddup2(&io, out[1], 1);
-        char *argv[] = {exe.data(),  (char *)"--mode=editor", (char *)"--project",
-                        root.data(), (char *)"--godot",       engine.data(),
-                        nullptr};
-        int e = posix_spawn(&child, exe.c_str(), &io, nullptr, argv, environ);
-        posix_spawn_file_actions_destroy(&io);
-        close(in[0]);
-        close(out[1]);
-        if (e) {
-            close(out[0]);
-            close(in[1]);
-            child = -1;
-            throw Error(strerror(e));
-        }
-        open(out[0], in[1]);
+        transport.start(exe, root, engine);
     }
     void shutdown() {
-        // Keep the broker's stdout open while EOF on stdin triggers cleanup.
-        // A session closing concurrently may still emit a disconnect event.
-        const int read_end = input;
-        if (output >= 0)
-            close(output);
-        input = output = -1;
+        transport.shutdown();
         rx.clear();
         tx.clear();
         sent = 0;
-        if (child > 0) {
-            for (int j = 0; j < 200; j++) {
-                if (waitpid(child, nullptr, WNOHANG) != 0) {
-                    child = -1;
-                    break;
-                }
-                usleep(1000);
-            }
-            if (child > 0) {
-                kill(child, SIGTERM);
-                waitpid(child, nullptr, 0);
-                child = -1;
-            }
-        }
-        if (read_end >= 0)
-            close(read_end);
     }
     void flush() {
         while (sent < tx.size()) {
-            auto n = write(output, tx.data() + sent, tx.size() - sent);
-            if (n < 0 && errno == EAGAIN)
+            auto n = transport.write_some(tx.data() + sent, tx.size() - sent);
+            if (!n)
                 return;
-            if (n <= 0)
-                throw Error("MCP pipe closed");
-            sent += size_t(n);
+            sent += n;
         }
         tx.clear();
         sent = 0;
@@ -116,13 +58,13 @@ class Bridge {
     void fail(V id, string error) { send(dict({{"id", id}, {"error", error}})); }
     V poll() {
         V events = array();
-        if (input < 0)
+        if (!transport.active())
             return events;
         flush();
         char buf[16384];
         for (int i = 0; i < 64; i++) {
-            auto n = read(input, buf, sizeof(buf));
-            if (n < 0 && errno == EAGAIN)
+            auto n = transport.read_some(buf, sizeof(buf));
+            if (n < 0)
                 break;
             if (n <= 0) {
                 // Deliver any final status (e.g. startup failure) before EOF.
@@ -187,7 +129,7 @@ class Bridge {
             if (singleton("OS")("get_environment", "GODOT_MCP_MANAGED").str() != "1")
                 throw Error("No managed runtime");
             runtime = true;
-            open(3, 4);
+            transport.open_runtime();
         } else if (op == "stop")
             shutdown();
         else if (op == "send")
@@ -251,9 +193,9 @@ static void deinit(void *, GDExtensionInitializationLevel level) {
     }
 }
 } // namespace gd
-extern "C" __attribute__((visibility("default"))) GDExtensionBool
-godot_mcp_init(GDExtensionInterfaceGetProcAddress proc, GDExtensionClassLibraryPtr library,
-               GDExtensionInitialization *api) {
+extern "C" MCP_EXPORT GDExtensionBool godot_mcp_init(GDExtensionInterfaceGetProcAddress proc,
+                                                     GDExtensionClassLibraryPtr library,
+                                                     GDExtensionInitialization *api) {
     using namespace gd;
 #define GET(t, n)                                                                                            \
     n = reinterpret_cast<GDExtensionInterface##t>(proc(#n));                                                 \

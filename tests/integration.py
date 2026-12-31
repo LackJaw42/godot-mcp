@@ -2,7 +2,8 @@
 import json
 import os
 from pathlib import Path
-import select
+import queue
+import threading
 import shutil
 import subprocess
 import tempfile
@@ -12,7 +13,11 @@ import time
 
 ROOT = Path(__file__).resolve().parents[1]
 ADDON = Path("addons/godot_mcp")
-EXE = ADDON / "bin/godot-mcp"
+WINDOWS = os.name == "nt"
+EXE = ADDON / ("bin/godot-mcp.exe" if WINDOWS else "bin/godot-mcp")
+GODOT = os.environ.get("GODOT_BIN") or shutil.which("godot")
+assert GODOT, "Set GODOT_BIN to the Godot 4.8 executable"
+
 PROJ = """config_version=5
 [application]
 config/name="MCP test"
@@ -27,6 +32,10 @@ enabled=PackedStringArray("res://addons/godot_mcp/plugin.cfg")
 # Drive the same controls a developer uses. This code never ships.
 DRIVER = """
 func _test_controls() -> void:
+	# A graphical editor can enable plugins several frames before the scene opens.
+	while not EditorInterface.get_edited_scene_root() or EditorInterface.get_edited_scene_root().scene_file_path != "res://main.tscn":
+		await get_tree().process_frame
+	make_bottom_panel_item_visible(panel)
 	assert(status.text == "Stopped" and _selected().is_empty())
 	assert(toggle.disabled)
 	profiles["Codex"].check.button_pressed = true
@@ -83,6 +92,13 @@ class Client:
         entry = read_entry(label)
         self.p = subprocess.Popen([entry["command"], *entry["args"]], stdin=subprocess.PIPE,
                                   stdout=subprocess.PIPE, text=True, env={**os.environ,**entry["env"]})
+        # Windows select() only accepts sockets. Keep a timeout on pipe reads.
+        self.lines = queue.Queue()
+        def receive():
+            for line in self.p.stdout:
+                self.lines.put(line)
+            self.lines.put(None)
+        threading.Thread(target=receive, daemon=True).start()
         self.id = 0
         self.request("initialize", protocolVersion="2025-11-25", capabilities={},
                      clientInfo={"name":label,"version":"1.0"})
@@ -96,8 +112,10 @@ class Client:
         data = dict(jsonrpc="2.0", id=self.id, method=method, params=params)
         self.p.stdin.write(json.dumps(data)+"\n")
         self.p.stdin.flush()
-        assert select.select([self.p.stdout], [], [], 12)[0], method
-        line = self.p.stdout.readline()
+        try:
+            line = self.lines.get(timeout=25)
+        except queue.Empty:
+            raise TimeoutError(method, self.p.poll())
         assert line, ("Unexpected EOF",method,params)
         msg = json.loads(line)
         assert msg["id"] == self.id and "result" in msg, msg
@@ -111,7 +129,7 @@ class Client:
         return result["structuredContent"]
 
 def wait(fn):
-    for _ in range(200):
+    for _ in range(1400):
         if fn():
             return
         time.sleep(.05)
@@ -125,14 +143,15 @@ def control(label, value):
     wait(lambda: not path.exists())
     time.sleep(.05)
 
-def rejected(label):
-    proc = subprocess.run([EXE,"--client",label],input="",text=True,capture_output=True,timeout=4)
+def rejected(label, activation=""):
+    env = dict(os.environ, GODOT_MCP_ACTIVATION=activation)
+    proc = subprocess.run([EXE,"--client",label],input="",text=True,capture_output=True,timeout=10,env=env)
     assert proc.returncode and "select" in proc.stderr, proc
 
 def read_entry(label):
     if label=="Codex":
-        return tomllib.loads(Path(".codex/config.toml").read_text())["mcp_servers"]["godot"]
-    return json.loads(Path(".cursor/mcp.json").read_text())["mcpServers"]["godot"]
+        return tomllib.loads(Path(".codex/config.toml").read_text(encoding="utf-8"))["mcp_servers"]["godot"]
+    return json.loads(Path(".cursor/mcp.json").read_text(encoding="utf-8"))["mcpServers"]["godot"]
 
 def exercise():
     wait(lambda:Path("home/Codex.ok").exists() and Path("home/Cursor.ok").exists())
@@ -146,7 +165,11 @@ def exercise():
     control("Cursor","expect Connected")
     assert len(a.tools)>=23
     assert a("get_editor_state")["scene"]=="res://main.tscn"
+    b.access(0)
+    control("Cursor","expect Paused")
+    assert "permission" in b("get_editor_state",fail=True)
     b.access(1)
+    control("Cursor","expect Connected")
     assert a("inspect_node",path="DoesNotExist",fail=True)
     control("Codex","expect Error")
     control("Cursor","expect Connected")
@@ -159,6 +182,7 @@ def exercise():
     assert a("get_class_info",**{"class":"Node2D"})["methods"]
     assert a("get_scene_tree")["nodes"][0]["type"] == "Node2D"
     assert a("search_project",query="main.tscn")["matches"]
+    old_key = read_entry("Cursor")["env"]["GODOT_MCP_ACTIVATION"]
     b.access("off")
     b.p.wait(timeout=3)
     rejected("Cursor")
@@ -168,6 +192,7 @@ def exercise():
     Path("home/Cursor.ok").unlink()
     control("Cursor","on")
     wait(lambda: Path("home/Cursor.ok").exists())
+    rejected("Cursor", old_key)
     b=Client("Cursor")
     control("Cursor","expect Connected")
     b.access("disconnect")
@@ -254,6 +279,14 @@ def exercise():
     print("100 node batch including IPC and frame scheduling: %.2f ms" % ((time.perf_counter()-started)*1000))
     assert len(a("get_scene_tree",limit=200)["nodes"])>=100
     a("manage_scene",action="undo")
+    # Larger than either platform's pipe buffer. Exercise partial reads
+    # and writes in both directions without changing the saved scene.
+    text = "large message " * 10000
+    rev = a("get_editor_state")["revision"]
+    a("apply_scene_changes",revision=rev,operations=[
+        dict(op="set",path="Player/Name",properties={"tooltip_text":text})])
+    assert a("inspect_node",path="Player/Name",properties=["tooltip_text"])["properties"]["tooltip_text"] == text
+    a("manage_scene",action="undo")
     a("project_settings",action="set",key="test/conflict",value=234)
     a("project_settings",action="set",key="test/conflict",value=100,expected=999,fail=True)
     assert a("project_settings",action="get",key="test/conflict")["value"]==234
@@ -279,19 +312,18 @@ def run():
     # generated config and perform a real MCP call without editor approval.
     home=Path("home").resolve()
     (home/"bin").mkdir()
-    godot=shutil.which("godot")
-    os.symlink(godot, home/"bin/godot")
-    (home/"bin/x-terminal-emulator").write_text('#!/bin/sh\nshift\nexec "$@"\n')
+
     stub = """#!"""+sys.executable+"""
 import json, os, subprocess, sys, tomllib
 from pathlib import Path
 root=Path.cwd()
-label="Codex" if sys.argv[0].endswith("codex") else "Cursor"
-assert sys.argv[-1]==str(root)
+label="Codex" if Path(sys.argv[0]).stem=="codex" else "Cursor"
+if os.name!="nt" or label=="Cursor":
+    assert Path(sys.argv[-1]).resolve()==root
 if label=="Codex":
-    entry=tomllib.loads((root/".codex/config.toml").read_text())["mcp_servers"]["godot"]
+    entry=tomllib.loads((root/".codex/config.toml").read_text(encoding="utf-8"))["mcp_servers"]["godot"]
 else:
-    entry=json.loads((root/".cursor/mcp.json").read_text())["mcpServers"]["godot"]
+    entry=json.loads((root/".cursor/mcp.json").read_text(encoding="utf-8"))["mcpServers"]["godot"]
 proc=subprocess.Popen([entry["command"], *entry["args"]],stdin=subprocess.PIPE,stdout=subprocess.PIPE,text=True,env={**os.environ,**entry["env"]})
 def rpc(method,params):
     print(json.dumps({"jsonrpc":"2.0","method":method,"id":1,"params":params}),file=proc.stdin,flush=True)
@@ -303,38 +335,55 @@ proc.wait(timeout=5)
 with (root/"home"/(label+".ok")).open("a") as out:
     out.write("ok")
 """
-    for name in ("codex","cursor"):
-        (home/"bin"/name).write_text(stub)
-    for name in ("codex","cursor","x-terminal-emulator"):
-        (home/"bin"/name).chmod(0o755)
+    if WINDOWS:
+        os.environ.update(USERPROFILE=str(home), LOCALAPPDATA=str(home/"local"),
+                          APPDATA=str(home/"roaming"), TEST_PYTHON=sys.executable)
+        for name in ("codex","cursor"):
+            (home/"bin"/(name+".py")).write_text(stub, encoding="utf-8")
+            (home/"bin"/(name+".cmd")).write_text(
+                '@"%TEST_PYTHON%" "%~dpn0.py" %* > "home\\'+name+'.log" 2>&1\n')
+    else:
+        (home/"bin/x-terminal-emulator").write_text('#!/bin/sh\nshift\nexec "$@"\n')
+        for name in ("codex","cursor"):
+            (home/"bin"/name).write_text(stub)
+        for name in ("codex","cursor","x-terminal-emulator"):
+            (home/"bin"/name).chmod(0o755)
     os.environ["PATH"]=str(home/"bin")
     Path(".codex").mkdir()
     Path(".codex/config.toml").write_text("# keep this comment")
     with open("import.log","w") as log:
-        subprocess.run(["godot","--headless","--import"],stdout=log,stderr=log,check=True,timeout=25)
+        subprocess.run([GODOT,"--headless","--import"],stdout=log,stderr=log,check=True,timeout=90)
     assert "bridge.gdextension" in Path(".godot/extension_list.cfg").read_text()
     Path("project.godot").write_text(PROJ+PLUGINS)
     with open("editor.log","w") as log:
-        p=subprocess.Popen(["godot","--headless","--editor","main.tscn"],stdout=log,stderr=log)
+        display = ["--rendering-method", "gl_compatibility", "--rendering-driver", "opengl3", "--audio-driver", "Dummy"] if "--graphical" in sys.argv else ["--headless"]
+        p=subprocess.Popen([GODOT,*display,"--editor","main.tscn"],stdout=log,stderr=log)
         try:
-            wait(lambda:p.poll()!=None or list(Path("home/.cache").glob("godot-mcp-*/listen")))
+            wait(lambda:p.poll() is not None or Path("home/Codex.ok").exists())
             assert p.poll() is None
             time.sleep(1)
             exercise()
             assert p.wait(timeout=10)==0
-            assert Path(".codex/config.toml").read_text()=="# keep this comment"
+            assert Path(".codex/config.toml").read_text(encoding="utf-8")=="# keep this comment"
             assert not Path(".cursor/mcp.json").exists()
         finally:
             if p.poll() is None:
                 p.terminate()
                 p.wait(timeout=5)
-            text=Path("editor.log").read_text()
+            text=Path("editor.log").read_text(encoding="utf-8", errors="replace")
+            if p.returncode:
+                for logfile in Path("home").glob("*.log"):
+                    print(logfile,logfile.read_text(errors="replace")[-1200:])
             if p.returncode or "SCRIPT ERROR" in text or "ERROR: Assertion" in text:
                 print(text[-4000:])
-            assert "SCRIPT ERROR" not in text
+            assert "SCRIPT ERROR" not in text and "ERROR: Assertion" not in text
 if __name__=="__main__":
-    with tempfile.TemporaryDirectory() as d:
-        os.chdir(d)
-        run()
+    with tempfile.TemporaryDirectory(prefix="Godot MCP ") as d:
+        previous = Path.cwd()
+        try:
+            os.chdir(d)
+            run()
+        finally:
+            os.chdir(previous)
     print("Integration passed")
 

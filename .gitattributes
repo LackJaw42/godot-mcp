@@ -1,0 +1,7 @@
+* text=auto eol=lf
+*.zip binary
+*.png binary
+*.exe binary
+*.dll binary
+*.so binary
+addons/godot_mcp/bin/godot-mcp binary

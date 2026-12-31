@@ -4,7 +4,7 @@ extends EditorPlugin
 # Godot's plugin lifecycle, logger callbacks and UI live here. All editor
 # commands, process I/O and scene operations are implemented in the extension.
 const DIR := "res://addons/godot_mcp/"
-const EXE := DIR + "bin/godot-mcp"
+var EXE := DIR + "bin/godot-mcp" + (".exe" if OS.get_name() == "Windows" else "")
 
 class OutputLog extends Logger:
 	var entries: Array = []
@@ -191,7 +191,7 @@ func _enter_tree() -> void:
 	trust.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	_refresh()
 	if not Engine.has_singleton("GodotMCPService"):
-		_stop("Native extension unavailable. Check the Linux x86-64 build and restart Godot.")
+		_stop("Native extension unavailable. Check the build for your OS and restart Godot.")
 		toggle.disabled = true
 		return
 	bridge = Engine.get_singleton("GodotMCPService")
@@ -304,7 +304,7 @@ func _toggle() -> void:
 		return
 	# ZIP installers sometimes discard the Unix executable bit.
 	var path := ProjectSettings.globalize_path(EXE)
-	if FileAccess.file_exists(path):
+	if OS.get_name() == "Linux" and FileAccess.file_exists(path):
 		FileAccess.set_unix_permissions(path, 493)
 	var result = bridge.call("dispatch", "start")
 	if result.has("error"):

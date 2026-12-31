@@ -1,25 +1,38 @@
 BIN := addons/godot_mcp/bin
-CXXFLAGS ?= -std=c++20 -O2 -fPIC -fvisibility=hidden -Wall -Wextra -Wpedantic
-export GOCACHE ?= /tmp/godot-mcp-go-$(shell id -u)
-.PHONY: all test package clean
-all: $(BIN)/godot-mcp $(BIN)/bridge.so
+TARGET ?= $(shell go env GOOS)
+CXXFLAGS ?= -std=c++20 -O2 -Wall -Wextra -Wpedantic
+PYTHON ?= python3
+ifeq ($(TARGET),windows)
+SERVER := $(BIN)/godot-mcp.exe
+BRIDGE := $(BIN)/bridge.dll
+BRIDGE_FLAGS := -static -s
+else ifeq ($(TARGET),linux)
+SERVER := $(BIN)/godot-mcp
+BRIDGE := $(BIN)/bridge.so
+BRIDGE_FLAGS := -fPIC -fvisibility=hidden
+else
+$(error Supported targets are linux and windows)
+endif
 
-$(BIN)/godot-mcp: server/*.go go.mod
+.PHONY: all test package clean
+all: $(SERVER) $(BRIDGE)
+
+$(SERVER): server/*.go go.mod go.sum
 	mkdir -p $(BIN)
-	CGO_ENABLED=0 go build -buildvcs=false -trimpath -ldflags="-s -w" -o $@.new ./server
+	CGO_ENABLED=0 GOOS=$(TARGET) GOARCH=amd64 go build -buildvcs=false -trimpath -ldflags="-s -w" -o $@.new ./server
 	mv $@.new $@
 
-$(BIN)/bridge.so: native/*.cpp native/*.h
+$(BRIDGE): native/*.cpp native/*.h
 	mkdir -p $(BIN)
-	$(CXX) $(CXXFLAGS) -shared native/*.cpp -o $@.new
+	$(CXX) $(CXXFLAGS) $(BRIDGE_FLAGS) -shared native/*.cpp -o $@.new
 	mv $@.new $@
 
 test: all
-	go test ./...
-	python3 tests/integration.py
+	go test -count=1 ./...
+	$(PYTHON) tests/integration.py
 
 package: test
-	python3 tests/package.py
+	$(PYTHON) tests/package.py
 
 clean:
-	rm -f $(BIN)/godot-mcp $(BIN)/bridge.so
+	rm -f $(SERVER) $(BRIDGE)

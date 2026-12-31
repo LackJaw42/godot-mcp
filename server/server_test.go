@@ -225,3 +225,55 @@ func TestPreserveConcurrentChanges(t *testing.T) {
 		}
 	}
 }
+
+func TestNestedProjectPaths(t *testing.T) {
+	t.Chdir(t.TempDir())
+	ctx := context.Background()
+	b := broker{offline: true}
+	path := "res://levels/space room/玩家.gd"
+	created, err := b.script(ctx, M{"path": path, "action": "create", "text": "extends Node"})
+	if err != nil || created["path"] != path {
+		t.Fatal(created, err)
+	}
+	for _, bad := range []string{"res://C:/escape.gd", `res://levels\outside.gd`, "res://levels/test.gd:stream", "res://levels./script.gd", "res://levels /script.gd", "res://Addons/Godot_MCP/plugin.gd", "res://addons/godot_mcp"} {
+		if _, err := local(bad); err == nil {
+			t.Errorf("accepted %q", bad)
+		}
+	}
+	for _, d := range []string{"addons/godot_mcp", "builds", ".godot"} {
+		if err := os.MkdirAll(d, 0755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(d, "generated.gd"), []byte("extends Node"), 0644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, a := range []M{{"extension": "gd"}, {"mode": "references", "query": "extends"}, {"path": "res://levels/space room"}} {
+		result, err := search(a)
+		if err != nil {
+			t.Fatal(err)
+		}
+		matches := result["matches"].([]M)
+		if len(matches) != 1 || matches[0]["path"] != path {
+			t.Fatalf("unexpected search result: %v", matches)
+		}
+	}
+}
+
+func TestActivationAndProjectIsolation(t *testing.T) {
+	t.Chdir(t.TempDir())
+	t.Setenv("XDG_CACHE_HOME", t.TempDir())
+	p, err := endpoint(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	q, err := endpoint(t.TempDir())
+	if err != nil || p == q {
+		t.Fatalf("endpoints must be unique: %q, %q, %v", p, q, err)
+	}
+	k := randomID()
+	b := broker{active: map[string]*activation{"Cursor": {key: k}, "Codex": {}}}
+	if !b.authorized("Cursor", k) || b.authorized("Codex", k) || b.authorized("Codex", "") || b.authorized("Other", k) {
+		t.Fatal("activation not bound to selected profile")
+	}
+}

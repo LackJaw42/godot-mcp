@@ -15,16 +15,21 @@ import (
 	"time"
 )
 
+func isAddon(p string) bool {
+	const dir = "addons/godot_mcp"
+	return len(p) >= len(dir) && strings.EqualFold(p[:len(dir)], dir) && (len(p) == len(dir) || p[len(dir)] == '/')
+}
+
 func local(path string) (string, error) {
 	p, ok := strings.CutPrefix(path, "res://")
-	if !ok || !filepath.IsLocal(p) || filepath.Clean(p) != p || p == "." || strings.ContainsAny(p, "\\:\x00") || strings.HasPrefix(p, "addons/godot_mcp/") {
+	if !ok || !filepath.IsLocal(p) || filepath.ToSlash(filepath.Clean(p)) != p || p == "." || strings.ContainsAny(p, "\\:\x00") || isAddon(p) {
 		return "", fmt.Errorf("expected a local res:// project path: %q", path)
 	}
 	cur := ""
 	for _, s := range strings.Split(p, "/") {
 		cur = filepath.Join(cur, s)
-		if strings.HasPrefix(s, ".") {
-			return "", errors.New("hidden paths excluded")
+		if strings.HasPrefix(s, ".") || strings.HasSuffix(s, ".") || strings.HasSuffix(s, " ") {
+			return "", errors.New("hidden or ambiguous paths excluded")
 		}
 		st, e := os.Lstat(cur)
 		if e != nil && !os.IsNotExist(e) {
@@ -97,7 +102,8 @@ func search(a M) (M, error) {
 		if err != nil {
 			return err
 		}
-		if p != "." && (strings.HasPrefix(d.Name(), ".") || p == "addons/godot_mcp" || p == "builds") {
+		p = filepath.ToSlash(p)
+		if p != "." && (strings.HasPrefix(d.Name(), ".") || isAddon(p) || p == "builds") {
 			if d.IsDir() {
 				return fs.SkipDir
 			}
